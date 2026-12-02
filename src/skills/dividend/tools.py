@@ -55,11 +55,18 @@ def filter_financial_data(financial_data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _pick_net_profit(income_statement: Dict[str, Any]) -> float:
-    """净利润字段在 PDF 中常用别名：net_profit / net_profit_attributable_to_parent / total_profit。
+    """净利润字段在 PDF 中常用别名：net_profit_attributable_to_parent / net_profit / total_profit。
 
-    优先级：合并口径 → 母公司口径 → 总利润。
+    优先级：**归母口径** → 合并口径 → 总利润。
+
+    为什么归母优先：这个值是**分红率的分母**，而官方口径是
+    「现金分红占归属于上市公司普通股股东的净利润的比率」(年报
+    「利润分配预案」章节披露)。用合并净利(含少数股东损益)会让分红率
+    偏低 —— 实测 600285 2025:
+        归母净利 759,503,032.53 → 82.14%  ✓ 官方
+        合并净利 762,447,855.85 → 81.82%  ✗
     """
-    for key in ("net_profit", "net_profit_attributable_to_parent", "total_profit"):
+    for key in ("net_profit_attributable_to_parent", "net_profit", "total_profit"):
         v = income_statement.get(key)
         if v is not None:
             try:
@@ -917,6 +924,201 @@ def compute_target_returns_table(
     return result
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# 近两年季报收入变化(dividend 报告「一、关键指标趋势」下的子节)
+# ──────────────────────────────────────────────────────────────────────────────
+
+# 季报报告期 → 覆盖窗口。scope='CURRENT'(报表「本报告期」列)的口径:
+#     Q1 → 1-3 月(单季)
+#     H1 → 1-6 月(半年累计)
+#     Q3 → 7-9 月(单季)  ← 三季报的「本报告期」是单三季度,不是 1-9 月
+# 三个报告期口径不同(单季 / 半年累计 / 单季),表里必须标注覆盖窗口,
+# 否则读者会把 H1 的半年数与 Q1/Q3 的单季数直接比大小。
+_QUARTER_PERIOD_WINDOWS = {
+    "Q1": "1-3月",
+    "H1": "1-6月",
+    "Q3": "7-9月",
+}
+
+# 季报展示顺序(自然序)。**不能用字典序** —— "H1" < "Q1" < "Q3",
+# 字典序会把半年报排到一季报前面。
+_QUARTER_PERIOD_ORDER = ("Q1", "H1", "Q3")
+
+
+def query_quarterly_revenue_series(
+    stock_code: str,
+    years: int = 2,
+    end_year: Optional[int] = None,
+) -> Dict[str, Dict[str, float]]:
+    """取近 N 年季报的营业收入,按「报告期 → 年份 → 营收」组织。
+
+    数据源:``quarterly_financial_metrics`` 表的 ``scope='CURRENT'``
+    (报表的「本报告期」列)。
+
+    Args:
+        stock_code: 6 位股票代码。
+        years: 回溯年数(窗口 = end_year 往前 years 年,含 end_year)。
+        end_year: 窗口末年;None 时取表里最大的 report_year
+            (这样某股已有 2025 季报时,窗口自动是 2024-2025)。
+
+    Returns:
+        ``{"Q1": {"2024": 10.21, "2025": 11.00}, "H1": {...}, "Q3": {...}}``
+        金额单位:亿元。没有季报数据 / DB 异常 → ``{}``(调用方跳过该 section)。
+    """
+    if not stock_code:
+        return {}
+    try:
+        conn = get_db()._duckdb_conn
+    except Exception as exc:
+        logger.warning("季报营收查询失败 (%s): %s", stock_code, exc)
+        return {}
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT report_year, report_period, operating_revenue
+            FROM quarterly_financial_metrics
+            WHERE stock_code = ?
+              AND scope = 'CURRENT'
+              AND report_period IN ('Q1', 'H1', 'Q3')
+              AND operating_revenue IS NOT NULL
+            ORDER BY report_year, report_period
+            """,
+            [stock_code],
+        ).fetchall()
+    except Exception as exc:
+        logger.warning("季报营收查询异常 (%s): %s", stock_code, exc)
+        return {}
+
+    if not rows:
+        return {}
+
+    # 年份窗口:end_year 往前 years 年(含 end_year)
+    if end_year is None:
+        end_year = max(int(r[0]) for r in rows)
+    start_year = end_year - years + 1
+
+    series: Dict[str, Dict[str, float]] = {}
+    for report_year, report_period, revenue in rows:
+        y = int(report_year)
+        if not (start_year <= y <= end_year):
+            continue
+        if revenue is None:
+            continue
+        series.setdefault(str(report_period), {})[str(y)] = float(revenue) / 1e8
+
+    # 只保留已知报告期(Q1/H1/Q3),未知 period 丢弃
+    return {
+        p: series[p]
+        for p in _QUARTER_PERIOD_ORDER
+        if p in series
+    }
+
+
+def render_quarterly_revenue_chart(
+    series: Dict[str, Dict[str, float]],
+    output_path: str | Path,
+    title: Optional[str] = None,
+) -> tuple[Path, pd.DataFrame]:
+    """画「近两年季报营业收入」分组柱状图,并返回配套宽表。
+
+    图形语义:X 轴 = 报告期(Q1/H1/Q3),每个报告期一组柱,每年一根 ——
+    直接回答「今年比去年同期高了多少」。
+
+    Args:
+        series: ``{"Q1": {"2024": 10.21, "2025": 11.00}, ...}``(单位:亿元),
+            形状与 ``query_quarterly_revenue_series`` 的返回值一致。
+        output_path: PNG 写入路径。
+        title: 图标题。
+
+    Returns:
+        (chart_path, table):
+        - chart_path: PNG 路径(Path)
+        - table: index=报告期(Q1→H1→Q3),columns=「覆盖窗口」+ 各年份
+    """
+    output_path = Path(output_path)
+    periods = [p for p in _QUARTER_PERIOD_ORDER if p in series]
+    years = sorted({y for p in periods for y in series[p]})
+
+    # ── 表 ────────────────────────────────────────────────────────────────
+    table = pd.DataFrame(
+        {
+            "覆盖窗口": [_QUARTER_PERIOD_WINDOWS.get(p, "") for p in periods],
+            **{
+                y: [series[p].get(y) for p in periods]
+                for y in years
+            },
+        },
+        index=pd.Index(periods, name="报告期"),
+    )
+
+    # ── 图 ────────────────────────────────────────────────────────────────
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        # 复用 CJK 字体配置,否则「月」「报」等中文显示为方块
+        from src.tools.visualization import _apply_cjk_font
+        _apply_cjk_font()
+    except ImportError as exc:
+        logger.warning("matplotlib 未安装,跳过季报营收图: %s", exc)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"")
+        return output_path, table
+
+    if not periods or not years:
+        # 无数据:生成一张提示图(与负债结构图的降级行为一致)
+        fig, ax = plt.subplots(figsize=(8, 4))
+        ax.text(0.5, 0.5, "(暂无季报数据)", ha="center", va="center",
+                fontsize=14, transform=ax.transAxes)
+        ax.set_axis_off()
+        fig.tight_layout()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(output_path, dpi=120, bbox_inches="tight")
+        plt.close(fig)
+        return output_path, table
+
+    n_years = len(years)
+    group_w = 0.8 / n_years
+    x_pos = list(range(len(periods)))
+
+    fig, ax = plt.subplots(figsize=(max(8, len(periods) * 1.6), 5))
+    for i, y in enumerate(years):
+        vals = [series[p].get(y) for p in periods]
+        # 缺数据的报告期留空(不补 0)。
+        # matplotlib 的 bar 不接受 None(numpy 会变 object dtype),
+        # 用 NaN 代替 —— matplotlib 会自动跳过 NaN 那根柱。
+        plot_vals = [float("nan") if v is None else float(v) for v in vals]
+        offsets = [x - 0.4 + group_w * (i + 0.5) for x in x_pos]
+        bars = ax.bar(
+            offsets, plot_vals, width=group_w, label=f"{y}年",
+        )
+        # 柱顶标数值
+        for rect, v in zip(bars, plot_vals):
+            if v != v:  # NaN → 跳过
+                continue
+            ax.text(
+                rect.get_x() + rect.get_width() / 2, rect.get_height(),
+                f"{v:.1f}", ha="center", va="bottom", fontsize=9,
+            )
+
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels(
+        [f"{p}\n({_QUARTER_PERIOD_WINDOWS.get(p, '')})" for p in periods],
+    )
+    ax.set_xlabel("报告期")
+    ax.set_ylabel("营业收入(亿元)")
+    ax.set_title(title if title else "近两年季报营业收入")
+    ax.legend(loc="upper left")
+    ax.grid(axis="y", linestyle="--", alpha=0.3)
+
+    fig.tight_layout()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=120, bbox_inches="tight")
+    plt.close(fig)
+    return output_path, table
+
+
 def get_dividend_stats_with_fallback(
     stock_code: str, years: int = 5,
 ) -> Dict[str, Any]:
@@ -1153,12 +1355,16 @@ def build_dividend_markdown(
     target_returns_current_price: Optional[float] = None,
     target_returns_current_price_source: Optional[str] = None,
     target_returns_current_price_date: Optional[str] = None,
+    quarterly_chart_path: Optional[str] = None,
+    quarterly_table: Optional[pd.DataFrame] = None,
+    quarterly_section_title: Optional[str] = None,
 ) -> str:
     """把 dividend skill 的 LLM 结果 + 趋势图 + 趋势表渲染成自包含 markdown 报告。
 
     章节顺序固定(图在上、表格在下):
     1. 标题 + 元数据
     2. 一、关键指标趋势:图(若有) + 多年趋势表(若有)
+       └ 子节「近两年季报收入变化」(有季报数据时):图 + 表 + 口径说明
     3. 二、关键指标:股息率 / 分红率 / 连续分红年限 / 现金流覆盖(详见表后「指标解释」)
     4. 三-五、盈利能力 / 偿债能力 / 估值(子表)
     5. 六、风险因素(列表)
@@ -1182,6 +1388,10 @@ def build_dividend_markdown(
         payout_ratio_override: 用 skill 算的(events 表口径)分红率覆盖 LLM 输出。
             缺省时用 ``result.get("payout_ratio")``;典型用法:skill.py 把自己算的
             payout_ratio 传进来,避免 LLM 估算出偏差。
+        quarterly_chart_path: 近两年季报营收图的相对路径(相对 markdown 目录)。
+        quarterly_table: 近两年季报营收宽表(DataFrame,index=报告期)。
+            与 quarterly_chart_path 至少给一个;都给 None 时不渲染该子节
+            (「一、关键指标趋势」下的「近两年季报收入变化」)。
 
     Returns:
         完整 markdown 字符串(UTF-8,LF 换行)。
@@ -1223,6 +1433,29 @@ def build_dividend_markdown(
     if not chart_path and (table is None or table.empty):
         trend_lines.append("*（趋势图/表数据缺失）*")
         trend_lines.append("")
+
+    # 1b. 近两年季报收入变化(子节,放在趋势表之下)
+    # 有季报数据时才渲染;没有则整块跳过(向后兼容)。
+    if quarterly_chart_path or (quarterly_table is not None and not quarterly_table.empty):
+        trend_lines.append(
+            f"### {quarterly_section_title or '近两年季报收入变化'}"
+        )
+        trend_lines.append("")
+        if quarterly_chart_path:
+            # alt 文本与 section 标题保持一致(标题按实际年份数动态生成,
+            # 只有一年数据时不该写"近两年")
+            alt = f"{company_name or '公司'} {quarterly_section_title or '近两年季报收入变化'}"
+            trend_lines.append(f"![{alt}]({quarterly_chart_path})")
+            trend_lines.append("")
+        if quarterly_table is not None and not quarterly_table.empty:
+            trend_lines.append(_df_to_markdown_table(quarterly_table))
+            trend_lines.append("")
+            trend_lines.append(
+                "> **口径说明**:取季报「主要会计数据」表的**本报告期**列 —— "
+                "Q1 为 1-3 月(单季),H1 为 1-6 月(半年累计),"
+                "Q3 为 7-9 月(单季)。三者窗口不同,横向比较请先看「覆盖窗口」列。"
+            )
+            trend_lines.append("")
     trend_lines += ["---", ""]
 
     # 3. 二、关键指标

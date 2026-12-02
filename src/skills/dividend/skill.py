@@ -22,8 +22,10 @@ from src.skills.dividend.tools import (
     get_dividend_stats_with_fallback,
     query_dividend_events,
     query_dividend_events_by_year,
+    query_quarterly_revenue_series,
     render_dividend_trend_chart,
     render_debt_structure_chart,
+    render_quarterly_revenue_chart,
     _is_financial_data_empty,
 )
 
@@ -561,6 +563,53 @@ def run(
             except Exception as exc:
                 logger.warning("负债结构图/表生成失败: %s", exc)
 
+        # 近两年季报收入变化(图 + 表)。
+        # 数据源:quarterly_financial_metrics 的 scope='CURRENT'(本报告期列)。
+        # 没有季报数据时跳过整块,不影响报告其它部分。
+        quarterly_chart_path: str | None = None
+        quarterly_table = None
+        quarterly_section_title: str | None = None
+        if stock_code and report_year:
+            try:
+                q_series = query_quarterly_revenue_series(
+                    stock_code, years=2, end_year=report_year,
+                )
+                if not q_series:
+                    # 报告期当年没有季报(如年报 2024 但库里已有 2025 季报),
+                    # 退回到「表里最新年份」再试一次
+                    q_series = query_quarterly_revenue_series(
+                        stock_code, years=2, end_year=None,
+                    )
+                if q_series:
+                    memory_dir = Path("data") / stock_code / "memory"
+                    chart_dir = memory_dir / "charts"
+                    chart_dir.mkdir(parents=True, exist_ok=True)
+                    q_png = chart_dir / f"quarterly_revenue_{report_year}.png"
+
+                    # 标题按**实际有数据的年份数**动态生成:
+                    #   两年 → "近两年(2024-2025)"
+                    #   一年 → "2025年"（库里只有一年的季报时,别写"近两年"名不副实）
+                    q_years = sorted({
+                        y for p in q_series.values() for y in p
+                    })
+                    if len(q_years) >= 2:
+                        span = f"近两年({q_years[0]}-{q_years[-1]})"
+                    else:
+                        span = f"{q_years[0]}年"
+                    quarterly_section_title = f"{span}季报收入变化"
+
+                    _, quarterly_table = render_quarterly_revenue_chart(
+                        q_series, q_png,
+                        title=f"{company_name} - {span}季报营业收入",
+                    )
+                    quarterly_chart_path = str(q_png)
+                    logger.info(
+                        "季报营收图已生成: %s (%d 个报告期, %s)",
+                        quarterly_chart_path, len(q_series), span,
+                    )
+            except Exception as exc:
+                logger.warning("季报营收图/表生成失败: %s", exc)
+
         # 持久化独立红利分析 markdown 报告(图在上、表在下 + LLM 结论)。
         # 失败仅 log warning,不影响 skill 整体;markdown 路径回填到 input_context。
         markdown_path: str | None = None
@@ -593,6 +642,13 @@ def run(
                     debt_df_for_md = _pd_debt.read_csv(
                         debt_table_path, index_col="年份"
                     )
+                # 季报营收图的相对路径(memory/charts/...)
+                quarterly_chart_rel: str | None = None
+                if quarterly_chart_path:
+                    quarterly_chart_rel = (
+                        Path(quarterly_chart_path).relative_to(memory_dir)
+                        .as_posix()
+                    )
 
                 md_content = build_dividend_markdown(
                     result,
@@ -618,6 +674,10 @@ def run(
                     # 独立的负债结构 section(图 + 表,与分红率表格分开展示)
                     debt_chart_path=debt_chart_rel,
                     debt_table=debt_df_for_md,
+                    # 近两年季报收入变化(子节,放在趋势表之下)
+                    quarterly_chart_path=quarterly_chart_rel,
+                    quarterly_table=quarterly_table,
+                    quarterly_section_title=quarterly_section_title,
                     # 七、目标股息率反推市值(用户提交历史代码变更阶段新增)
                     # 用 compute_target_returns_table 查 DB 实算,缺关键字段时
                     # 整表跳过(在 build_dividend_markdown 内做 None-check)。

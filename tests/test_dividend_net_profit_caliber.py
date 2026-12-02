@@ -21,7 +21,56 @@ from pathlib import Path
 
 import pytest
 
-from src.skills.dividend.tools import _compute_payout_from_events
+from src.skills.dividend.tools import (
+    _compute_payout_from_events,
+    _pick_net_profit,
+    extract_dividend_info,
+)
+
+
+def test_pick_net_profit_prefers_attributable():
+    """_pick_net_profit 归母优先(分红率分母口径)。
+
+    这个函数是 extract_dividend_info 里分红率分母的来源,取值顺序若
+    合并优先,同一份报告里「二、关键指标」的分红率就会与「一、趋势表」
+    (用 multi_year_summary 的归母口径)不一致。
+    """
+    income = {
+        "net_profit": 762_447_855.85,          # 合并净利
+        "net_profit_attributable_to_parent": 759_503_032.53,  # 归母净利
+    }
+    assert _pick_net_profit(income) == pytest.approx(759_503_032.53)
+
+
+def test_pick_net_profit_falls_back_to_merged_when_attributable_missing():
+    """归母缺失时回退合并净利(老数据兼容)。"""
+    assert _pick_net_profit({"net_profit": 762_447_855.85}) == pytest.approx(
+        762_447_855.85
+    )
+
+
+def test_extract_dividend_info_payout_uses_attributable():
+    """extract_dividend_info 产出的 payout_ratio 也应是归母口径。"""
+    fd = {
+        "income_statement": {
+            "net_profit": 762_447_855.85,
+            "net_profit_attributable_to_parent": 759_503_032.53,
+        },
+        "cash_flow": {
+            "net_cash_from_operations": 1_000_000_000.0,
+            "cash_for_fixed_assets": 100_000_000.0,
+        },
+    }
+    events = [{
+        "event_type": "cash_dividend",
+        "cash_per_10_shares": 11.0,
+        "cash_dividend_total": 623_827_034.60,
+    }]
+    info = extract_dividend_info(fd, dividend_events=events, total_shares=567_115_486.0)
+    assert info["net_profit"] == pytest.approx(759_503_032.53)
+    assert info["payout_ratio"] == pytest.approx(82.14, abs=0.01), (
+        f"payout_ratio 应 82.14%(归母口径),实际 {info['payout_ratio']}"
+    )
 
 
 def test_payout_uses_attributable_net_profit_caliber():
