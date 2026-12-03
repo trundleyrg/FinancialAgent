@@ -10,9 +10,12 @@ __pycache__/
 # doc
 *.pdf
 *.duckdb
-data/output/
-data/excel/
-data/temp/
+
+# 数据文件不入库
+data/
+
+# AI 辅助设计文档不入库
+docs/superpowers/
 
 # Distribution / packaging
 .Python

@@ -4,7 +4,7 @@ extract_financial_statements.py
 
 设计要点：
 - 复用 PDFChapterExtractor 解析 TOC 与表格，但避开其有缺陷的跨页合并逻辑
-- 每次按页打开独立 fitz 文档，避免 PyMuPDF find_tables 在多次调用时返回不同结果
+- 页面解析委托共享引擎 PdfPageEngine（页级缓存 + 每页独立临时 doc 提表）
 - 通过表头文本（"1、合并资产负债表"等）精确识别每张报表的起点
 - 通过"下一报表所在页"确定报表结束边界，避免把母公司报表混入
 """
@@ -16,10 +16,16 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-import fitz
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+# 支持直接 `python script/extract_financial_statements.py` 运行
+_project_root = str(Path(__file__).resolve().parent.parent)
+if _project_root not in sys.path:
+    sys.path.insert(0, _project_root)
+
+from src.tools.pdf_page_engine import PdfPageEngine
 
 # 6 张主要报表在 TOC 中的标题（按出现顺序）
 MAIN_STATEMENT_TITLES: List[str] = [
@@ -57,19 +63,17 @@ def _is_header_match(header_text: str, statement_title: str) -> bool:
     return any(kw in header_text for kw in keywords)
 
 
-def find_section_ranges(pdf_path: str) -> Dict[str, Tuple[int, int]]:
+def find_section_ranges(engine: PdfPageEngine) -> Dict[str, Tuple[int, int]]:
     """从 PDF 的 TOC 中找出 6 张主要报表所在页码范围（页码 0-based）。
 
     优先使用 fitz 内置 TOC，否则使用 toc_fallback_parser 解析。
     """
     from src.tools.toc_fallback_parser import parse_toc_fallback
 
-    doc = fitz.open(pdf_path)
-    toc = list(doc.get_toc())
+    toc = list(engine.doc.get_toc())
     if not toc:
-        toc = parse_toc_fallback(pdf_path)
-    page_heights = [page.rect.height for page in doc]
-    doc.close()
+        toc = parse_toc_fallback(engine.pdf_path)
+    page_heights = engine.page_heights
 
     # 复用 find_section_range 的等价逻辑
     ranges: Dict[str, Tuple[int, int]] = {}
@@ -107,66 +111,31 @@ def find_section_ranges(pdf_path: str) -> Dict[str, Tuple[int, int]]:
     return ranges
 
 
-def _get_page_top_text(doc: "fitz.Document", page_num: int, table_bbox: Tuple[float, float, float, float]) -> str:
-    """获取页面上指定表格上方的若干行文本（作为表头识别来源）。"""
-    page = doc[page_num]
-    page_dict = page.get_text("dict")
-    table_top = table_bbox[1]
+def _extract_tables_on_page(engine: PdfPageEngine, page_num: int) -> List[Dict]:
+    """从指定 PDF 页面提取所有表格（引擎已物化，页级缓存）。
 
-    lines: List[Tuple[float, str]] = []
-    for block in page_dict["blocks"]:
-        if block["type"] != 0:
-            continue
-        for line in block["lines"]:
-            line_text = "".join(
-                span["text"].strip() for span in line["spans"] if span["text"].strip()
-            )
-            if not line_text:
-                continue
-            y_top = line["spans"][0]["bbox"][1] if line["spans"] else 0
-            if y_top < table_top:
-                lines.append((y_top, line_text))
-    lines.sort(key=lambda x: x[0])
-    # 取最接近表格的 5 行
-    return "\n".join(text for _, text in lines[-5:])
-
-
-def _extract_tables_on_page(pdf_path: str, page_num: int) -> List[Dict]:
-    """从指定 PDF 页面提取所有表格。
-
-    为避免 PyMuPDF find_tables 的内部状态问题，每次按页打开独立文档。
+    只保留「有表头且有单元格」的有效表格（与原行为一致）。
     """
-    doc = fitz.open(pdf_path)
-    try:
-        page = doc[page_num]
-        page_height = page.rect.height
-        tabs = list(page.find_tables(strategy="lines_strict"))
-        tables: List[Dict] = []
-        for tab in tabs:
-            if not tab.header or not tab.cells:
-                continue
-            header_text = _get_page_top_text(doc, page_num, tab.bbox)
-            try:
-                data = tab.extract()
-            except Exception:
-                data = []
-            tables.append(
-                {
-                    "page": page_num,
-                    "bbox": tab.bbox,
-                    "header_text": header_text,
-                    "data": data,
-                }
-            )
-        # 按 y_top 排序
-        tables.sort(key=lambda t: t["bbox"][1])
-        return tables
-    finally:
-        doc.close()
+    tables = [
+        t for t in engine.get_page_tables(page_num)
+        if t.get("has_header") and t.get("cell_count")
+    ]
+    result: List[Dict] = []
+    for tab in tables:
+        header_text = engine.get_table_header(page_num, tab["y_top"])
+        result.append(
+            {
+                "page": page_num,
+                "bbox": tab["bbox"],
+                "header_text": header_text,
+                "data": tab["table_data"],
+            }
+        )
+    return result
 
 
 def extract_consolidated_statement(
-    pdf_path: str,
+    engine: PdfPageEngine,
     statement_title: str,
     section_ranges: Dict[str, Tuple[int, int]],
 ) -> List[List[str]]:
@@ -194,7 +163,7 @@ def extract_consolidated_statement(
     # 收集页内表格
     page_tables: Dict[int, List[Dict]] = {}
     for page_num in range(start_page, upper_page + 1):
-        page_tables[page_num] = _extract_tables_on_page(pdf_path, page_num)
+        page_tables[page_num] = _extract_tables_on_page(engine, page_num)
 
     # 找出"该报表的起点"表格
     # 候选起始表：表头包含本报表标题
@@ -316,25 +285,29 @@ def process_pdf(pdf_path: str, output_dir: str) -> str:
     output_path = os.path.join(output_dir, f"{pdf_name}.xlsx")
 
     print(f"\n=== 处理 {pdf_name} ===")
-    section_ranges = find_section_ranges(pdf_path)
-    print(f"找到的报表页码范围（0-based）:")
-    for title, rng in section_ranges.items():
-        print(f"  {title}: pages {rng[0]+1}-{rng[1]+1}")
+    engine = PdfPageEngine(pdf_path)
+    try:
+        section_ranges = find_section_ranges(engine)
+        print(f"找到的报表页码范围（0-based）:")
+        for title, rng in section_ranges.items():
+            print(f"  {title}: pages {rng[0]+1}-{rng[1]+1}")
 
-    statement_data: Dict[str, List[List[str]]] = {}
-    for title in TARGET_STATEMENTS:
-        try:
-            rows = extract_consolidated_statement(pdf_path, title, section_ranges)
-            cleaned = clean_rows(rows)
-            statement_data[title] = cleaned
-            print(f"  ✔ {title}: {len(cleaned)} 行")
-        except Exception as e:
-            print(f"  ✘ {title} 提取失败: {e}")
-            statement_data[title] = []
+        statement_data: Dict[str, List[List[str]]] = {}
+        for title in TARGET_STATEMENTS:
+            try:
+                rows = extract_consolidated_statement(engine, title, section_ranges)
+                cleaned = clean_rows(rows)
+                statement_data[title] = cleaned
+                print(f"  ✔ {title}: {len(cleaned)} 行")
+            except Exception as e:
+                print(f"  ✘ {title} 提取失败: {e}")
+                statement_data[title] = []
 
-    write_excel(output_path, statement_data)
-    print(f"已生成: {output_path}")
-    return output_path
+        write_excel(output_path, statement_data)
+        print(f"已生成: {output_path}")
+        return output_path
+    finally:
+        engine.close()
 
 
 def main():

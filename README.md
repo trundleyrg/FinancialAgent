@@ -23,6 +23,7 @@ FinancialAgent/
 │   │   └── nodes.py          # 具体的节点函数实现 (如 parse_pdf, save_data)
 │   ├── tools/
 │   │   ├── __init__.py
+│   │   ├── pdf_page_engine.py         # 共享 PDF 页级解析引擎（页缓存+表格物化+表头提取）
 │   │   ├── general_pdf_parser.py     # 解析pdf，将正文保存为md，表格保存为md，图片保存为png
 │   │   ├── chapter_extractor.py      # 专门负责识别和提取 PDF 指定章节
 │   │   ├── file_manager.py           # 负责 Markdown 生成和文件夹管理
@@ -41,12 +42,6 @@ FinancialAgent/
 │   │       ├── statements.py # StatementRepository + 注册表
 │   │       ├── metrics.py    # MetricRepository
 │   │       └── share_structure.py # ShareStructureRepository
-│   ├── script/
-│   │   ├── init_duckdb.py     # DuckDB 数据库初始化脚本
-│   │   ├── init_postgresql_db.py  # PostgreSQL 数据库初始化脚本
-│   │   ├── extract_financial_statements.py  # 离线提取财报到 Excel
-│   │   ├── fetch_quarterly_fixtures.py      # 拉取季报测试夹具
-│   │   └── start_fastapi.py   # 启动 FastAPI 服务
 │   ├── utils/
 │   │   ├── __init__.py
 │   │   ├── logger.py         # 日志管理
@@ -61,6 +56,11 @@ FinancialAgent/
 │   ├── output/               # 生成的 Markdown 文件存储目录
 │   └── db/                   # DuckDB 数据库文件存储目录
 ├── script/                   # 工具脚本目录
+│   ├── init_duckdb.py              # DuckDB 数据库初始化脚本
+│   ├── init_postgresql_db.py       # PostgreSQL 数据库初始化脚本
+│   ├── extract_financial_statements.py  # 离线提取财报到 Excel（可直接 python script/xxx.py 运行）
+│   ├── fetch_quarterly_fixtures.py # 拉取季报测试夹具
+│   └── start_fastapi.py            # 启动 FastAPI 服务
 ├── tests/                    # 单元测试与集成测试
 ├── logs/                     # 日志文件目录
 ├── docs/                     # 文档目录
@@ -97,6 +97,17 @@ table.to_csv("trend.csv")
 ```
 
 详细文档与周期股复用指引见 [docs/visualization_usage.md](docs/visualization_usage.md)。
+
+## PDF 页级解析引擎
+
+`src/tools/pdf_page_engine.py`（`PdfPageEngine`）是 PDF 解析的**统一底层引擎**，`chapter_extractor` / `quarterly_metrics_extractor` / `script/extract_financial_statements` 三个上层解析器共用：
+
+- **页级 memoize 缓存**：同一页的文本块/表格/原始文本只解析一次（多报表重叠页区间不再反复打开文档）
+- **表格物化**：`find_tables` 结果立即转为二维列表并关闭临时 doc，规避 PyMuPDF 状态污染
+- **表头提取**：`get_table_header(page, y)` 提供表格上方文本的三层回退，供跨页合并判定使用
+- **职责边界**：引擎只负责「把一页解析成物化数据」，章节定位、**跨页表格合并**、字段映射等业务决策全部留在各上层解析器中
+
+新增 PDF 解析入口时应复用该引擎，不要另写 `fitz.open + find_tables` 底层（历史上有三套重复实现，已统一收敛到此引擎）。
 
 ## 数据库查询层
 

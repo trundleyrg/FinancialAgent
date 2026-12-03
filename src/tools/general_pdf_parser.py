@@ -90,9 +90,7 @@ class PDFParser:
         all_tables = []
 
         for i, page in enumerate(pdf.pages):
-            tables = page.extract_tables()
-
-            tables = page.find_tables()  
+            tables = page.find_tables()
 
             for j, table in enumerate(tables):
                 # todo: 依据bbox位置判断是否表格连接

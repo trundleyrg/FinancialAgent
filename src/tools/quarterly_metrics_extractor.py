@@ -18,9 +18,8 @@ quarterly_metrics_extractor.py    # 抽取季报/半年报「主要会计数据�
 import re
 from typing import Any, Dict, List, Optional
 
-import fitz
-
 from src.utils.logger import chapter_logger
+from src.tools.pdf_page_engine import PdfPageEngine
 
 # 项目名（归一化后）→ 模型字段名
 METRIC_FIELD_BY_LABEL: Dict[str, str] = {
@@ -123,7 +122,8 @@ class QuarterlyMetricsExtractor:
 
     def __init__(self, pdf_path: str):
         self.pdf_path = pdf_path
-        self.doc = fitz.open(pdf_path)
+        # 共享页级解析引擎（表格已物化为二维列表，含无表头的续表）
+        self.engine = PdfPageEngine(pdf_path)
 
     def extract(self) -> Dict[str, Dict[str, Any]]:
         """返回 {'CURRENT': {...}, 'YTD': {...}}。没有的 scope 不出现。"""
@@ -131,10 +131,10 @@ class QuarterlyMetricsExtractor:
         roles: Dict[str, int] = {}
         ncols: Optional[int] = None
 
-        for pno in range(min(self.MAX_SCAN_PAGES, len(self.doc))):
-            page = self.doc[pno]
-            for tab in page.find_tables(strategy="lines_strict"):
-                rows = tab.extract()
+        total_pages = self.engine.total_pages
+        for pno in range(min(self.MAX_SCAN_PAGES, total_pages)):
+            for tab in self.engine.get_page_tables(pno):
+                rows = tab["table_data"]
                 if not rows or len(rows) < 2:
                     continue
 
@@ -187,4 +187,4 @@ class QuarterlyMetricsExtractor:
         return out
 
     def close(self):
-        self.doc.close()
+        self.engine.close()

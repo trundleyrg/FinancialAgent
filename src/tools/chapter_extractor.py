@@ -5,7 +5,6 @@ chapter_extractor.py     # 负责识别和提取 PDF 指定章节
 支持异步并行解析以加快处理速度。
 """
 import re
-import fitz  # PyMuPDF
 from typing import Any, List, Tuple, Dict, Optional
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
@@ -14,6 +13,7 @@ import os
 from src.utils.logger import chapter_logger
 from src.db.table_models import TableWithHeader
 from src.tools.toc_fallback_parser import parse_toc_fallback
+from src.tools.pdf_page_engine import PdfPageEngine
 
 # 报告标题行模式："{年} 年{期间}报告"
 # 顺序敏感：'第一季度' / '第三季度' / '半年度' 必须在 '年度' 之前，
@@ -79,12 +79,15 @@ def parse_report_period(text: str) -> Tuple[int, Optional[str]]:
 
 class PDFChapterExtractor:
     def __init__(self, pdf_path: str):
-        self.doc = fitz.open(pdf_path)
-        # self.toc = self.doc.get_toc()
-        # if not self.toc:
-            # chapter_logger.info(f"[TOC] 内置 TOC 为空，尝试使用 fallback 解析器")
-        self.toc = parse_toc_fallback(pdf_path)
-        self.page_heights = [page.rect.height for page in self.doc]
+        # 共享页级解析引擎：持有 doc、页级缓存、表格物化
+        self.engine = PdfPageEngine(pdf_path)
+        self.doc = self.engine.doc  # 兼容历史引用（self.doc 在本类内多处使用）
+        # TOC 优先用 PDF 内置书签（毫秒级）；为空才走全文扫描 fallback
+        toc = self.doc.get_toc()
+        if not toc:
+            toc = parse_toc_fallback(pdf_path)
+        self.toc = toc
+        self.page_heights = self.engine.page_heights
         
     def get_company_info(self):
         """
@@ -210,223 +213,20 @@ class PDFChapterExtractor:
         chapter_logger.info(f"目标章节：{section_title} 起始页:{start_page} 结束页:{end_page}")
         return start_page, end_page
 
-    def _is_header_or_footer(self, text_block: Dict, page_height: float,
-                              header_ratio: float = 0.10,
-                              footer_ratio: float = 0.10) -> bool:
-        """
-        判断文本块是否为页眉或页脚
-        
-        :param text_block: 文本块字典，包含 bbox、y_top、y_bottom 等信息
-        :param page_height: 页面高度
-        :param header_ratio: 页眉区域占页面高度的比例，默认顶部10%
-        :param footer_ratio: 页脚区域占页面高度的比例，默认底部10%
-        :return: True 表示是页眉或页脚，False 表示不是
-        """
-        y_top = text_block["y_top"]
-        y_bottom = text_block["y_bottom"]
-        
-        header_threshold = page_height * header_ratio
-        footer_threshold = page_height * (1 - footer_ratio)
-        
-        # 页眉区域：文本块顶部在页眉阈值内
-        is_header = y_top < header_threshold
-        
-        # 页脚区域：文本块底部在页脚阈值内
-        is_footer = y_bottom > footer_threshold
-        
-        return is_header or is_footer
-
-    def _is_in_table(self, bbox: Tuple[float, float, float, float], table_bboxes: List[Tuple[float, float, float, float]], overlap_threshold: float = 0.5) -> bool:
-        """
-        判断文本块是否位于表格区域内
-        
-        :param bbox: 文本块的边界框 (x0, y0, x1, y1)
-        :param table_bboxes: 表格边界框列表
-        :param overlap_threshold: 重叠面积比例阈值，超过此值认为文本块属于表格
-        :return: True 表示文本块在表格内，False 表示不在
-        """
-        if not table_bboxes:
-            return False
-        
-        text_area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
-        if text_area == 0:
-            return False
-        
-        for table_bbox in table_bboxes:
-            # 计算重叠区域
-            x_overlap = max(0, min(bbox[2], table_bbox[2]) - max(bbox[0], table_bbox[0]))
-            y_overlap = max(0, min(bbox[3], table_bbox[3]) - max(bbox[1], table_bbox[1]))
-            overlap_area = x_overlap * y_overlap
-            
-            # 如果重叠面积占文本块面积的50%以上，认为属于表格
-            if overlap_area / text_area >= overlap_threshold:
-                return True
-        
-        return False
-
     def extract_page_elements(self, page_num: int) -> Tuple[List[Dict], List]:
         """
         提取单页的文本块和表格（过滤页眉、页脚和表格区域内的文本）
         :return: (文本块列表, 表格列表)
 
-        注意：PyMuPDF 的 find_tables 在同一 doc 实例上连续调用多页时，会出现
-        状态污染（将上一页/下页的内容混入当前页表格）。为规避此问题，表格提取
-        使用独立打开的 doc 实例；文本提取仍使用 self.doc 以保证效率。
+        底层委托 PdfPageEngine（页级缓存，同一页只解析一次）。引擎返回
+        该页**全部**物化表格；此处按原有行为只保留「有表头且有单元格」
+        的有效表格。
         """
-        page = self.doc[page_num]
-        page_height = page.rect.height
-        blocks = page.get_text("dict")["blocks"]
-
-        # 先提取表格（独立 doc 避免 PyMuPDF 状态污染）
-        table_bboxes: List[Tuple[float, float, float, float]] = []
-        tables: List[Dict] = []
-        try:
-            tmp_doc = fitz.open(self.doc.name)
-            try:
-                tmp_page = tmp_doc[page_num]
-                # strategy=1: 只检测有线条边框的表格
-                tabs = tmp_page.find_tables(strategy="lines_strict")
-                for tab in tabs:
-                    if tab.header and tab.cells:  # 有效表格
-                        table_bboxes.append(tab.bbox)
-                        # 将表格数据立即物化为二维列表，避免后续引用跨 doc 表格对象
-                        try:
-                            tab_data = tab.extract()
-                        except Exception as ex:
-                            chapter_logger.warning(f"页面 {page_num} 表格 extract 失败: {ex}")
-                            continue
-                        tables.append({
-                            "table": None,  # 已物化，无需保留原 Table 对象
-                            "table_data": tab_data,
-                            "bbox": tab.bbox,
-                            "y_top": tab.bbox[1],
-                            "y_bottom": tab.bbox[3],
-                            "col_count": len(tab.header.cells) if tab.header else 0,
-                        })
-            finally:
-                tmp_doc.close()
-        except Exception as e:
-            chapter_logger.warning(f"页面 {page_num} 表格提取失败: {e}")
-        
-        # 提取文本块（过滤图片、页眉页脚和表格区域内的文本）
-        text_blocks = []
-        for block in blocks:
-            if block["type"] == 0:  # text block
-                for line in block["lines"]:
-                    for span in line["spans"]:
-                        if span["text"].strip() == "":
-                            continue
-                        text_block = {
-                            "text": span["text"].strip(),
-                            "bbox": span["bbox"],  # (x0, y0, x1, y1)
-                            "y_top": span["bbox"][1],   # top y
-                            "y_bottom": span["bbox"][3] # bottom y
-                        }
-                        # 过滤页眉和页脚
-                        if self._is_header_or_footer(text_block, page_height):
-                            continue
-                        # 过滤表格区域内的文本（避免重复）
-                        if self._is_in_table(span["bbox"], table_bboxes):
-                            continue
-                        text_blocks.append(text_block)
-        
-        # 按 y 坐标（从上到下）和 x 坐标（从左到右）排序文本块
-        # 使用 y 坐标容差（5像素）来判断是否在同一行
-        def sort_key(block):
-            y_top = block["y_top"]
-            x_left = block["bbox"][0]
-            # 将 y 坐标分组，同一行（容差5px）的文本按 x 坐标排序
-            y_group = round(y_top / 5)
-            return (y_group, x_left)
-
-        text_blocks.sort(key=sort_key)
-        tables.sort(key=lambda t: t["y_top"])
-        
-        return text_blocks, tables
-
-    def _get_page_top_text(self, text_blocks: List[Dict], table: Dict, page_num: int) -> str:
-        """
-        获取表格上方五行文本作为表头
-        :param text_blocks: 页面所有文本块
-        :param table: 表格信息
-        :param page_num: 页码
-        :return: 表头文本，按从上到下排列
-        """
-        table_top = table["y_top"]
-
-        # 获取表格上方的所有文本
-        candidates = [block for block in text_blocks if block["y_bottom"] <= table_top]
-
-        # 按 y_top 从上到下排序
-        candidates.sort(key=lambda b: b["y_top"])
-
-        # 按行分组：同一行（y_top 相近，容差5px）的文本块按 x 坐标拼接
-        rows: Dict[int, List[Dict]] = {}
-        y_tolerance = 5
-        for block in candidates:
-            if not block["text"]:
-                continue
-            y_group = round(block["y_top"] / y_tolerance)
-            if y_group not in rows:
-                rows[y_group] = []
-            rows[y_group].append(block)
-
-        # 按行排序，取最后5行
-        sorted_y_groups = sorted(rows.keys())
-        last_5_y_groups = sorted_y_groups[-5:] if len(sorted_y_groups) >= 5 else sorted_y_groups
-
-        header_lines = []
-        for y_group in last_5_y_groups:
-            row_blocks = rows[y_group]
-            row_blocks.sort(key=lambda b: b["bbox"][0])
-            row_text = "".join(b["text"] for b in row_blocks)
-            header_lines.append(row_text)
-
-        # 当header_lines为空时，取上一页最下面的五行文本作为header_lines
-        if not header_lines and page_num > 1:
-            pre_text_blocks, _ = self.extract_page_elements(page_num - 1)
-
-            # 按行分组（y坐标相近的归为同一行）
-            rows: Dict[int, List[Dict]] = {}
-            y_tolerance = 5
-            for block in pre_text_blocks:
-                if not block["text"]:
-                    continue
-                y_group = round(block["y_top"] / y_tolerance)
-                if y_group not in rows:
-                    rows[y_group] = []
-                rows[y_group].append(block)
-
-            # 按行排序，取最后5行
-            sorted_y_groups = sorted(rows.keys())
-            last_5_y_groups = sorted_y_groups[-5:] if len(sorted_y_groups) >= 5 else sorted_y_groups
-
-            header_lines = []
-            for y_group in last_5_y_groups:
-                row_blocks = rows[y_group]
-                row_blocks.sort(key=lambda b: b["bbox"][0])
-                row_text = "".join(b["text"] for b in row_blocks)
-                header_lines.append(row_text)
-
-        # 当header_lines为空或行数过少时，从页面原始文本获取表格上方的内容
-        # （绕过extract_page_elements的页眉过滤，避免章节标题被误过滤）
-        if len(header_lines) < 2:
-            page = self.doc[page_num]
-            page_dict = page.get_text("dict")
-            raw_lines = []
-            for block in page_dict["blocks"]:
-                if block["type"] == 0:
-                    for line in block["lines"]:
-                        line_text = "".join(span["text"].strip() for span in line["spans"] if span["text"].strip())
-                        if not line_text:
-                            continue
-                        y_top = line["spans"][0]["bbox"][1] if line["spans"] else 0
-                        if y_top < table_top:
-                            raw_lines.append((y_top, line_text))
-            raw_lines.sort(key=lambda x: x[0])
-            header_lines = [line_text for _, line_text in raw_lines[-5:] if line_text]
-
-        return "\n".join(header_lines).strip() if header_lines else ""
+        text_blocks, tables = self.engine.get_page_elements(page_num)
+        valid_tables = [
+            t for t in tables if t.get("has_header") and t.get("cell_count")
+        ]
+        return text_blocks, valid_tables
 
     def should_merge_tables(self, table1: Dict, table2: Dict, 
                            page1_height: float, page2_height: float,
@@ -581,10 +381,10 @@ class PDFChapterExtractor:
         # 步骤1: 提取所有原始表格
         raw_tables = []
         for page_num in range(start_page, end_page + 1):
-            text_blocks, tables = self.extract_page_elements(page_num)
+            tables = self.extract_page_elements(page_num)[1]
             for tab in tables:
-                header = self._get_page_top_text(
-                    text_blocks, tab, page_num
+                header = self.engine.get_table_header(
+                    page_num, tab["y_top"]
                 )
                 raw_tables.append(TableWithHeader(
                     table_data=tab.get("table_data", []),  # 已物化的二维列表
@@ -845,7 +645,6 @@ class PDFChapterExtractor:
           或下一个 L1/L2 大章节
         - 然后 extract_tables_in_section(start, end)
         """
-        import fitz as _fitz
         variants = self._section_title_variants(section_title)
         # 判据:变体必须出现在「行的开头」(允许 "1、 " / "(一) " / "5." 等编号前缀),
         # 而不是句中出现。理由:
@@ -870,7 +669,7 @@ class PDFChapterExtractor:
 
         start_page = None
         for page_idx in range(len(self.doc)):
-            text = self.doc[page_idx].get_text()
+            text = self.engine.get_page_text(page_idx)
             lines = [l.strip() for l in text.split('\n') if l.strip()]
             if any(_is_heading_line(l) for l in lines):
                 start_page = page_idx
@@ -886,7 +685,7 @@ class PDFChapterExtractor:
         # 也包含任何"二、财务报表" / "三、重要事项"等大纲章节
         toc_end_markers = ["十、财务报告", "十、财务报表"]
         for page_idx in range(start_page + 1, len(self.doc)):
-            text = self.doc[page_idx].get_text()
+            text = self.engine.get_page_text(page_idx)
             lines = [l.strip() for l in text.split('\n') if l.strip()][:8]
             for marker in sibling_markers + toc_end_markers:
                 if marker in lines and marker != section_title.replace("合并", "").replace("母公司", ""):
@@ -1013,12 +812,14 @@ class PDFChapterExtractor:
         level, title, start_page = entry[0], entry[1], entry[2] - 1
         
         # 在每个进程中独立打开文档（PyMuPDF 不是线程安全的）
+        # 通过共享引擎打开：进程内页级缓存生效，跨页不会重复解析
         try:
-            doc = fitz.open(pdf_path)
+            engine = PdfPageEngine(pdf_path)
         except Exception as e:
             chapter_logger.error(f"无法打开 PDF 文件 {pdf_path}: {e}")
             return None
-        
+        doc = engine.doc
+
         try:
             # 确定结束页：下一个同级或更高层级的起始页，或文档末尾
             end_page = total_pages - 1
@@ -1026,14 +827,15 @@ class PDFChapterExtractor:
                 if next_entry[0] <= level:  # 同级或更高级别
                     end_page = next_entry[2] - 2  # 前一页
                     break
-            
+
             chapter_logger.info(f"[并行] 提取章节: [{level}] {title}, 页码范围: {start_page}-{end_page}")
-            
+
             # 创建临时 extractor 实例用于调用辅助方法
             extractor = PDFChapterExtractor.__new__(PDFChapterExtractor)
+            extractor.engine = engine
             extractor.doc = doc
             extractor.toc = toc_list
-            extractor.page_heights = [page.rect.height for page in doc]
+            extractor.page_heights = engine.page_heights
             
             # 提取章节内容
             content_parts = []
@@ -1118,7 +920,7 @@ class PDFChapterExtractor:
             chapter_logger.error(f"提取章节 '{title}' 时出错: {e}")
             return None
         finally:
-            doc.close()
+            engine.close()
 
     def extract_all_chapters(
         self,
@@ -1324,7 +1126,7 @@ class PDFChapterExtractor:
         return overall_unit, column_units
 
     def close(self):
-        self.doc.close()
+        self.engine.close()
 
 if __name__ == "__main__":
     pdf_path = "./data/000423/东阿阿胶_000423_2018.pdf"
