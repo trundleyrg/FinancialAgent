@@ -24,9 +24,7 @@ FinancialAgent/
 │   ├── tools/
 │   │   ├── __init__.py
 │   │   ├── pdf_page_engine.py         # 共享 PDF 页级解析引擎（页缓存+表格物化+表头提取）
-│   │   ├── general_pdf_parser.py     # 解析pdf，将正文保存为md，表格保存为md，图片保存为png
 │   │   ├── chapter_extractor.py      # 专门负责识别和提取 PDF 指定章节
-│   │   ├── file_manager.py           # 负责 Markdown 生成和文件夹管理
 │   │   ├── skill_result_writer.py    # skill 产出结果统一持久化
 │   │   ├── quarterly_metrics_extractor.py # 季报/半年报「主要会计数据和财务指标」抽取
 │   │   └── visualization.py          # 通用多序列趋势图(PNG + DataFrame)

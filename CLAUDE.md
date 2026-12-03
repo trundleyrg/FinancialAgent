@@ -57,8 +57,8 @@ mypy src/
    - `summary_agent.py`: `create_summary_agent(llm)` - 投资建议汇总
 
 3. **Tools** (`src/tools/`) - PDF 处理和数据下载
+   - `pdf_page_engine.py`: `PdfPageEngine` - 共享 PDF 页级解析引擎（页级缓存、find_tables 物化、表头三层回退提取），各 PDF 解析器的统一底层
    - `chapter_extractor.py`: `PDFChapterExtractor` - 通过目录定位章节，提取跨页表格，关联表头
-   - `general_pdf_parser.py`: 通用 PDF 解析器，用于文本、图片、表格
    - `download_cninfo_reports.py`: CNInfo 年报下载器，支持代码或名称查询
    - `skill_result_writer.py`: 各 skill（dividend / cyclical / fundamental / summary）分析结果统一持久化到 `skill_analysis_results` 表；支持 `input_context` 字段保存 LLM 输入上下文
    - `quarterly_metrics_extractor.py`: 季报/半年报「主要会计数据和财务指标」抽取器 - 解析 KPI 矩阵（Q1/Q3/H1 三种版式，含跨页续表）；输出 `{scope: {字段: 值}}`
@@ -73,7 +73,7 @@ mypy src/
    - `models.py`: `QuarterlyFinancialMetrics` - 季度主要财务指标（`scope` 区分「本报告期」/「年初至报告期末」）
 
 5. **Utils** (`src/utils/`)
-   - `logger.py`: LoggerManager，包含预定义日志器（pdf_logger, chapter_logger, db_logger 等）
+   - `logger.py`: LoggerManager，包含预定义日志器（chapter_logger, db_logger 等）
    - `llm_client.py`: AI 客户端封装
 
 ### 数据库配置

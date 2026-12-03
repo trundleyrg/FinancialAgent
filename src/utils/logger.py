@@ -57,11 +57,6 @@ manager = LoggerManager()
 
 # --- 预定义各个模块的 Logger ---
 
-# PDF 解析日志
-pdf_logger = manager.get_logger(
-    "PDFParser", "pdf_parser.log", max_bytes=20*1024*1024
-)
-
 chapter_logger = manager.get_logger(
     "PDFChapterExtractor", "pdf_chapter_extractor.log", max_bytes=20*1024*1024
 )
