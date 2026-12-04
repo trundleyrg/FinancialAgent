@@ -183,33 +183,33 @@ class PDFChapterExtractor:
     def find_section_range(self, section_title: str, section_level: int=None) -> Tuple[int, int]:
         """
         定位章节页码范围, 支持不指定section_level的模糊匹配。
-        :param section_title: 目标章节标题（支持正则）
-        :param next_section_pattern: 下一章节标题模式（用于确定结束页）
+        :param section_title: 目标章节标题
+        :param section_level: 指定层级做精确匹配；None 时模糊匹配第一个
+            包含标题的条目并采用其层级
         :return: (起始页, 结束页) 页码从0开始
         """
-        start_page = None
-        end_page = len(self.doc) - 1
-        
         # 查找起始页
-        for index, entry in enumerate(self.toc):
-            if section_level is None and section_title in entry[1]:
+        matched_idx = None
+        matched_level = None
+        for idx, entry in enumerate(self.toc):
+            if section_title in entry[1] and (
+                section_level is None or entry[0] == section_level
+            ):
                 start_page = entry[2] - 1
-                section_level = entry[0]  # 没有给定section_level时，启用模糊查找
+                matched_idx = idx
+                matched_level = entry[0]
                 break
-            elif entry[0] == section_level and section_title in entry[1]:
-                start_page = entry[2] - 1
-                break
-        if section_level is None:
-            raise ValueError(f"文档中查找不到章节: {section_title}")
-        toc_list = self.toc[index:]
-        # 在start_page之后，寻找下一个entry[0]==1的页数
-        for index in range(1, len(toc_list)):
-            if toc_list[index][0] == section_level:
-                end_page = toc_list[index][2] - 1
-                break
-        if start_page is None:
+
+        if matched_idx is None or matched_level is None or start_page is None:
             raise ValueError(f"未找到章节: {section_title}")
-        
+
+        # 结束页：默认到文档末尾，之后寻找下一个同层级条目所在页
+        end_page = len(self.doc) - 1
+        for entry in self.toc[matched_idx + 1:]:
+            if entry[0] == matched_level:
+                end_page = entry[2] - 1
+                break
+
         chapter_logger.info(f"目标章节：{section_title} 起始页:{start_page} 结束页:{end_page}")
         return start_page, end_page
 

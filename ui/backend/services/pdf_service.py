@@ -7,8 +7,6 @@ import pandas as pd
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
-from contextlib import contextmanager
-from concurrent.futures import ThreadPoolExecutor
 import threading
 
 import sys
@@ -18,9 +16,6 @@ from src.tools.chapter_extractor import PDFChapterExtractor
 from src.db.db_connector import get_db, save_tables_to_db
 from src.db.table_models import TableWithHeader
 from src.utils.logger import ui_logger
-
-# 全局线程池用于PDF处理
-_pdf_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pdf_worker")
 
 
 @dataclass

@@ -15,16 +15,53 @@ if sys.platform == 'win32':
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
 
-import duckdb
 import pandas as pd
 from pathlib import Path
-from datetime import datetime
 
 # 添加项目路径 - src/tools/ 目录下需要上三层才能到项目根目录
 project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, project_root)
 os.chdir(project_root)
 from src.tools.chapter_extractor import PDFChapterExtractor
+
+# 数值差异容忍度：超过该百分比记为不一致
+_DIFF_PCT_THRESHOLD = 0.01
+
+# 各报表提取的关键指标：字段名 -> 首列项目名必须**全部包含**的关键词
+_STATEMENT_FIELD_KEYWORDS = {
+    '合并资产负债表': {
+        'monetary_funds': ('货币资金',),
+        'total_assets': ('总资产',),
+        'total_liabilities': ('总负债',),
+        'total_owners_equity': ('所有者权益', '合计'),
+        'accounts_receivable': ('应收账款',),
+        'inventory': ('存货',),
+        'fixed_assets': ('固定资产',),
+    },
+    '合并利润表': {
+        'operating_revenue': ('营业收入',),
+        'operating_cost': ('营业成本',),
+        'net_profit': ('净利润',),
+    },
+    '合并现金流量表': {
+        'net_cash_from_operations': ('经营活动', '现金流量净额'),
+    },
+}
+
+# 对比报告中的字段中文名
+_FIELD_DISPLAY_NAMES = {
+    'monetary_funds': '货币资金',
+    'total_assets': '总资产',
+    'total_liabilities': '总负债',
+    'total_owners_equity': '所有者权益合计',
+    'accounts_receivable': '应收账款',
+    'inventory': '存货',
+    'fixed_assets': '固定资产',
+    'operating_revenue': '营业收入',
+    'operating_cost': '营业成本',
+    'net_profit': '净利润',
+    'net_cash_from_operations': '经营活动现金流量净额',
+}
 
 
 def get_db_data(read_only=True):
@@ -33,7 +70,6 @@ def get_db_data(read_only=True):
     走 StatementRepository 拿到纯 dict，再转 pandas DataFrame。
     占位行（stock_code 空 / NULL）由调用方按需过滤；这里返回全部行。
     """
-    import pandas as pd
     from src.db import StatementRepository
     from src.db.db_connector import get_db
 
@@ -66,8 +102,20 @@ def get_db_data(read_only=True):
     return balance_sheet, income_stmt, cash_flow
 
 
+def _cell_to_float(cell) -> "float | None":
+    """单元格转 float：去千分位逗号，'-'/空/非法值返回 None。"""
+    try:
+        val = str(cell).replace(',', '').strip()
+        if val and val != '-':
+            return float(val)
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
 def parse_pdf_for_year(pdf_path, year):
     """解析单个 PDF 文件，提取关键财务指标"""
+    extractor = None
     try:
         extractor = PDFChapterExtractor(pdf_path)
         tables = extractor.extract_main_tables()
@@ -76,138 +124,38 @@ def parse_pdf_for_year(pdf_path, year):
             'year': year,
             'has_data': False,
             'tables_found': list(tables.keys()),
+            'monetary_funds': None,
             'total_assets': None,
             'total_liabilities': None,
             'total_owners_equity': None,
             'operating_revenue': None,
             'operating_cost': None,
             'net_profit': None,
-            'monetary_funds': None,
             'accounts_receivable': None,
             'inventory': None,
             'fixed_assets': None,
             'net_cash_from_operations': None,
         }
 
-        # 从合并资产负债表中提取数据
-        if '合并资产负债表' in tables:
-            table = tables['合并资产负债表']
-            data = table.table_data
+        for table_name, field_keywords in _STATEMENT_FIELD_KEYWORDS.items():
+            table = tables.get(table_name)
+            if table is None or not table.table_data:
+                continue
             result['has_data'] = True
 
-            # 查找关键指标
-            for row in data:
+            for row in table.table_data:
                 if not row or len(row) < 2:
                     continue
                 item_name = str(row[0]).strip() if row[0] else ''
-
-                if '货币资金' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['monetary_funds'] = float(val)
-                    except:
-                        pass
-
-                if '总资产' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['total_assets'] = float(val)
-                    except:
-                        pass
-
-                if '总负债' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['total_liabilities'] = float(val)
-                    except:
-                        pass
-
-                if '所有者权益' in item_name and '合计' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['total_owners_equity'] = float(val)
-                    except:
-                        pass
-
-                if '应收账款' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['accounts_receivable'] = float(val)
-                    except:
-                        pass
-
-                if '存货' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['inventory'] = float(val)
-                    except:
-                        pass
-
-                if '固定资产' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['fixed_assets'] = float(val)
-                    except:
-                        pass
-
-        # 从合并利润表中提取数据
-        if '合并利润表' in tables:
-            table = tables['合并利润表']
-            data = table.table_data
-
-            for row in data:
-                if not row or len(row) < 2:
+                if not item_name:
                     continue
-                item_name = str(row[0]).strip() if row[0] else ''
-
-                if '营业收入' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['operating_revenue'] = float(val)
-                    except:
-                        pass
-
-                if '营业成本' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['operating_cost'] = float(val)
-                    except:
-                        pass
-
-                if '净利润' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['net_profit'] = float(val)
-                    except:
-                        pass
-
-        # 从合并现金流量表中提取数据
-        if '合并现金流量表' in tables:
-            table = tables['合并现金流量表']
-            data = table.table_data
-
-            for row in data:
-                if not row or len(row) < 2:
-                    continue
-                item_name = str(row[0]).strip() if row[0] else ''
-
-                if '经营活动' in item_name and '现金流量净额' in item_name and len(row) > 1:
-                    try:
-                        val = row[1].replace(',', '').strip()
-                        if val and val != '-':
-                            result['net_cash_from_operations'] = float(val)
-                    except:
-                        pass
+                for field, keywords in field_keywords.items():
+                    if not all(kw in item_name for kw in keywords):
+                        continue
+                    value = _cell_to_float(row[1])
+                    if value is not None:
+                        # 同名字段后命中的行覆盖前面的（与原逻辑一致）
+                        result[field] = value
 
         return result
 
@@ -218,6 +166,51 @@ def parse_pdf_for_year(pdf_path, year):
             'has_data': False,
             'error': str(e)
         }
+    finally:
+        if extractor:
+            extractor.close()
+
+
+def _compare_statement(pdf_result, db_record, table_name, db_frame, year,
+                       filename, inconsistencies):
+    """对比单张报表的关键字段，差异追加到 inconsistencies。"""
+    for db_field, display_name in _FIELD_DISPLAY_NAMES.items():
+        if db_field not in db_record.index:
+            continue
+        pdf_val = pdf_result.get(db_field)
+        db_val = db_record.get(db_field)
+
+        if pdf_val is not None and db_val is not None and not pd.isna(db_val):
+            diff_pct = (
+                abs(pdf_val - db_val) / abs(db_val) * 100
+                if db_val != 0 else 0
+            )
+            if diff_pct > _DIFF_PCT_THRESHOLD:
+                inconsistencies.append({
+                    'filename': filename,
+                    'year': year,
+                    'table': table_name,
+                    'field': display_name,
+                    'pdf_value': pdf_val,
+                    'db_value': db_val,
+                    'difference': pdf_val - db_val,
+                    'diff_percent': f"{diff_pct:.2f}%",
+                    'status': '数值不一致'
+                })
+        elif pdf_val is None and (db_val is None or pd.isna(db_val)):
+            pass  # 都是空，一致
+        else:
+            inconsistencies.append({
+                'filename': filename,
+                'year': year,
+                'table': table_name,
+                'field': display_name,
+                'pdf_value': pdf_val,
+                'db_value': db_val if db_val is not None else '空',
+                'difference': None,
+                'diff_percent': None,
+                'status': '一方为空'
+            })
 
 
 def compare_and_generate_report(pdf_dir, output_path):
@@ -253,165 +246,37 @@ def compare_and_generate_report(pdf_dir, output_path):
     print("\n开始对比数据...")
     inconsistencies = []
 
+    statement_frames = {
+        '合并资产负债表': balance_sheet_df,
+        '合并利润表': income_df,
+        '合并现金流量表': cash_flow_df,
+    }
+
     for pdf_result in pdf_results:
         year = pdf_result['year']
         filename = pdf_result['filename']
 
-        # 在 DB 中查找对应年份的数据
-        bs_match = balance_sheet_df[balance_sheet_df['report_year'] == year]
-        inc_match = income_df[income_df['report_year'] == year]
-        cf_match = cash_flow_df[cash_flow_df['report_year'] == year]
-
-        # 对比合并资产负债表
-        if len(bs_match) > 0:
-            db_record = bs_match.iloc[0]
-            compare_fields = [
-                ('monetary_funds', '货币资金'),
-                ('total_assets', '总资产'),
-                ('total_liabilities', '总负债'),
-                ('total_owners_equity', '所有者权益合计'),
-                ('accounts_receivable', '应收账款'),
-                ('inventory', '存货'),
-                ('fixed_assets', '固定资产'),
-            ]
-
-            for db_field, display_name in compare_fields:
-                pdf_val = pdf_result.get(db_field)
-                db_val = db_record.get(db_field)
-
-                # 处理 None 和 NaN
-                pdf_val_str = str(pdf_val) if pdf_val is not None else '空'
-                db_val_str = str(db_val) if db_val is not None and str(db_val) != 'nan' else '空'
-
-                # 检查是否不一致
-                if pdf_val is not None and db_val is not None:
-                    if not pd.isna(db_val):
-                        diff_pct = abs(pdf_val - db_val) / abs(db_val) * 100 if db_val != 0 else 0
-                        if diff_pct > 0.01:  # 差异大于 0.01%
-                            inconsistencies.append({
-                                'filename': filename,
-                                'year': year,
-                                'table': '合并资产负债表',
-                                'field': display_name,
-                                'pdf_value': pdf_val,
-                                'db_value': db_val,
-                                'difference': pdf_val - db_val,
-                                'diff_percent': f"{diff_pct:.2f}%",
-                                'status': '数值不一致'
-                            })
-                elif (pdf_val is None or pdf_val == '空') and (db_val is None or pd.isna(db_val)):
-                    pass  # 都是空，一致
-                else:
-                    inconsistencies.append({
-                        'filename': filename,
-                        'year': year,
-                        'table': '合并资产负债表',
-                        'field': display_name,
-                        'pdf_value': pdf_val,
-                        'db_value': db_val,
-                        'difference': None,
-                        'diff_percent': None,
-                        'status': '一方为空'
-                    })
-
-        # 对比合并利润表
-        if len(inc_match) > 0:
-            db_record = inc_match.iloc[0]
-            compare_fields = [
-                ('operating_revenue', '营业收入'),
-                ('operating_cost', '营业成本'),
-                ('net_profit', '净利润'),
-            ]
-
-            for db_field, display_name in compare_fields:
-                pdf_val = pdf_result.get(db_field)
-                db_val = db_record.get(db_field)
-
-                if pdf_val is not None and db_val is not None:
-                    if not pd.isna(db_val):
-                        diff_pct = abs(pdf_val - db_val) / abs(db_val) * 100 if db_val != 0 else 0
-                        if diff_pct > 0.01:
-                            inconsistencies.append({
-                                'filename': filename,
-                                'year': year,
-                                'table': '合并利润表',
-                                'field': display_name,
-                                'pdf_value': pdf_val,
-                                'db_value': db_val,
-                                'difference': pdf_val - db_val,
-                                'diff_percent': f"{diff_pct:.2f}%",
-                                'status': '数值不一致'
-                            })
-                elif (pdf_val is None or pdf_val == '空') and (db_val is None or pd.isna(db_val)):
-                    pass
-                else:
-                    inconsistencies.append({
-                        'filename': filename,
-                        'year': year,
-                        'table': '合并利润表',
-                        'field': display_name,
-                        'pdf_value': pdf_val,
-                        'db_value': db_val,
-                        'difference': None,
-                        'diff_percent': None,
-                        'status': '一方为空'
-                    })
-
-        # 对比合并现金流量表
-        if len(cf_match) > 0:
-            db_record = cf_match.iloc[0]
-            compare_fields = [
-                ('net_cash_from_operations', '经营活动现金流量净额'),
-            ]
-
-            for db_field, display_name in compare_fields:
-                pdf_val = pdf_result.get(db_field)
-                db_val = db_record.get(db_field)
-
-                if pdf_val is not None and db_val is not None:
-                    if not pd.isna(db_val):
-                        diff_pct = abs(pdf_val - db_val) / abs(db_val) * 100 if db_val != 0 else 0
-                        if diff_pct > 0.01:
-                            inconsistencies.append({
-                                'filename': filename,
-                                'year': year,
-                                'table': '合并现金流量表',
-                                'field': display_name,
-                                'pdf_value': pdf_val,
-                                'db_value': db_val,
-                                'difference': pdf_val - db_val,
-                                'diff_percent': f"{diff_pct:.2f}%",
-                                'status': '数值不一致'
-                            })
-                elif (pdf_val is None or pdf_val == '空') and (db_val is None or pd.isna(db_val)):
-                    pass
-                else:
-                    inconsistencies.append({
-                        'filename': filename,
-                        'year': year,
-                        'table': '合并现金流量表',
-                        'field': display_name,
-                        'pdf_value': pdf_val,
-                        'db_value': db_val,
-                        'difference': None,
-                        'diff_percent': None,
-                        'status': '一方为空'
-                    })
+        for table_name, df in statement_frames.items():
+            match = df[df['report_year'] == year]
+            if len(match) == 0:
+                continue
+            _compare_statement(
+                pdf_result, match.iloc[0], table_name, df, year,
+                filename, inconsistencies,
+            )
 
     # 生成 Excel 报告
     print(f"\n发现 {len(inconsistencies)} 个不一致项")
 
+    report_columns = [
+        'filename', 'year', 'table', 'field', 'pdf_value', 'db_value',
+        'difference', 'diff_percent', 'status'
+    ]
     if inconsistencies:
         df_inconsistencies = pd.DataFrame(inconsistencies)
-        df_inconsistencies = df_inconsistencies[[
-            'filename', 'year', 'table', 'field', 'pdf_value', 'db_value',
-            'difference', 'diff_percent', 'status'
-        ]]
+        df_inconsistencies = df_inconsistencies[report_columns]
     else:
-        df_inconsistencies = pd.DataFrame(columns=[
-            'filename', 'year', 'table', 'field', 'pdf_value', 'db_value',
-            'difference', 'diff_percent', 'status'
-        ])
+        df_inconsistencies = pd.DataFrame(columns=report_columns)
 
     # 保存到 Excel
     with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
@@ -423,7 +288,6 @@ def compare_and_generate_report(pdf_dir, output_path):
             year = pdf_result['year']
             bs_match = balance_sheet_df[balance_sheet_df['report_year'] == year]
             inc_match = income_df[income_df['report_year'] == year]
-            cf_match = cash_flow_df[cash_flow_df['report_year'] == year]
 
             summary_data.append({
                 '年份': year,

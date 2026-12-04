@@ -24,10 +24,10 @@ def get_pdf_service(
 
 
 @router.post("/upload", response_model=ProcessResult)
-async def upload_and_process_pdf(
+def upload_and_process_pdf(
     background_tasks: BackgroundTasks,
+    service: Annotated[PDFService, Depends(get_pdf_service)],
     file: UploadFile = File(..., description="PDF文件"),
-    service: Annotated[PDFService, Depends(get_pdf_service)]
 ):
     """
     上传PDF文件并处理
@@ -37,7 +37,12 @@ async def upload_and_process_pdf(
     3. 保存到数据库
     4. 生成Excel下载链接
 
-    优化：上传成功后自动清除数据库查询缓存
+    优化：
+    - 上传成功后自动清除数据库查询缓存
+    - 顺带清理过期临时目录
+    - 路由为普通 def：process_pdf 是长 CPU 任务，FastAPI 会自动
+      放入线程池执行，避免阻塞事件循环（async def 中直接调用
+      同步长任务会卡死其他请求）
     """
     # 检查文件类型
     if not file.filename or not any(file.filename.endswith(ext) for ext in ALLOWED_EXTENSIONS):
@@ -66,6 +71,8 @@ async def upload_and_process_pdf(
 
         # PDF处理成功后清除数据库缓存（后台任务）
         background_tasks.add_task(DatabaseService.invalidate_cache)
+        # 顺带清理超过 24h 的过期临时目录（后台任务）
+        background_tasks.add_task(PDFService.cleanup_temp_dirs, 24)
 
         return ProcessResult(
             success=True,
@@ -91,7 +98,7 @@ async def upload_and_process_pdf(
 
 
 @router.post("/process", response_model=ProcessResult)
-async def process_pdf_file(
+def process_pdf_file(
     background_tasks: BackgroundTasks,
     file_path: Annotated[str, Query(description="PDF文件路径")],
     service: Annotated[PDFService, Depends(get_pdf_service)]
@@ -99,7 +106,9 @@ async def process_pdf_file(
     """
     处理已存在的PDF文件（服务器上的文件）
 
-    优化：处理成功后自动清除数据库查询缓存
+    优化：
+    - 处理成功后自动清除数据库查询缓存
+    - 路由为普通 def：长 CPU 任务由 FastAPI 线程池执行，不阻塞事件循环
     """
     pdf_path = Path(file_path)
 
