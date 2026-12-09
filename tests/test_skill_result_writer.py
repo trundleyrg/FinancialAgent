@@ -180,18 +180,27 @@ def test_save_skill_result_from_delta_skips_error_msg():
 # ----- skill 集成 -----
 
 def test_full_dividend_skill_writes_to_db():
-    """完整 dividend skill 跑通后，DB 必须有 1 行 dividend skill 结果。"""
+    """完整 dividend skill 跑通后，DB 必须有 1 行 dividend skill 结果。
+
+    注意:dividend skill 自 2026-12 重构起**不做个股评分**,
+    产出只有「优势 / 劣势 / 关注点 + 事实指标」。即使 LLM stub 返回了
+    ``investment_rating`` / ``financial_health_score``,
+    也会被 ``_normalize_llm_result`` 剥离,DB 里 investment_rating 为 NULL。
+    评级由 summary skill 统一给。
+    """
     stub = RunnableLambda(
         lambda *a, **k: json.dumps(
             {
                 "dividend_yield": 3.5, "payout_ratio": 60.0,
                 "dividend_stability_years": 10, "cash_flow_coverage": 1.5,
-                "financial_health_score": 75,
                 "profitability": {"gross_margin": 60, "net_margin": 18, "roe": 12},
                 "solvency": {"debt_to_asset": 35},
                 "valuation": {"pe_ratio": 25, "pb_ratio": 2.5},
-                "risk_factors": [], "investment_rating": "BUY",
-                "reasoning": "测试持久化",
+                "strengths": ["分红连续"], "weaknesses": ["增速放缓"],
+                "watch_items": ["关注现金流"],
+                "summary": "测试持久化",
+                # 下面两个字段模拟「LLM 不听话又给了评分」的情况:
+                "investment_rating": "BUY", "financial_health_score": 75,
             },
             ensure_ascii=False,
         ),
@@ -201,7 +210,18 @@ def test_full_dividend_skill_writes_to_db():
         "stock_code": "000423", "report_year": 2024, "report_period": "FY",
     }
     delta = dividend_run(state, stub)
-    assert delta["dividend_analysis"]["investment_rating"] == "BUY"
+    analysis = delta["dividend_analysis"]
+    # 评分字段必须被剥离(dividend skill 不做个股评分)
+    assert "investment_rating" not in analysis, (
+        "dividend skill 不应产出 investment_rating"
+    )
+    assert "financial_health_score" not in analysis, (
+        "dividend skill 不应产出 financial_health_score"
+    )
+    # 优势/劣势/关注点在
+    assert analysis["strengths"] == ["分红连续"]
+    assert analysis["weaknesses"] == ["增速放缓"]
+    assert analysis["watch_items"] == ["关注现金流"]
 
     conn = get_db()._duckdb_conn
     row = conn.execute(
@@ -212,7 +232,7 @@ def test_full_dividend_skill_writes_to_db():
     ).fetchone()
     assert row is not None
     assert row[0] == "dividend"
-    assert row[3] == "BUY"
+    assert row[3] is None, "dividend 的 investment_rating 应为 NULL(评级由 summary 给)"
     assert row[4] == "测试持久化"
 
 
