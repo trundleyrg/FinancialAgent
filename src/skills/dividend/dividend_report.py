@@ -1,0 +1,512 @@
+"""红利股分析报告 markdown 生成器。
+
+报告围绕两件事组织(用户需求:只看「分红能不能持续」和「经营稳不稳定」):
+
+1. 一、分红持续性 —— 连续性 / 支付能力 / 分红来源
+2. 二、经营稳定性 —— 盈利 / 现金流质量 / 偿债 / 季度连续性
+3. 三、优势 / 四、劣势 / 五、风险与关注点 —— 由 LLM 基于前两节的事实指标写
+4. 附录 A、估值与股息率 —— 不参与优劣判断,仅供读者参考
+5. 附录 B、口径说明与数据范围
+
+**不做任何个股评分 / 评级**:报告里不出现分数、评级、买卖建议。
+所有事实指标来自 ``sustainability.compute_sustainability`` 的输出(``facts``),
+本模块只负责排版,自己不算任何指标。
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import pandas as pd
+
+from src.skills.dividend.dividend_tools import (
+    _df_to_markdown_table,
+    _md_escape_cell,
+    _md_format_number,
+    _md_format_value,
+)
+
+# ── 表格列(与 sustainability.by_year 的 key 一一对应) ────────────────────────
+DIVIDEND_COLS: List[str] = [
+    "年份", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
+    "经营现金流覆盖(倍)", "自由现金流覆盖(倍)", "货币资金/分红(倍)",
+    "筹资净额/分红(倍)", "拆股情况",
+]
+PROFIT_COLS: List[str] = [
+    "年份", "营业收入(亿元)", "归母净利润(亿元)", "营收YoY(%)", "净利YoY(%)",
+    "毛利率(%)", "净利率(%)", "ROE(%)",
+]
+CASHFLOW_COLS: List[str] = [
+    "年份", "经营现金流(亿元)", "净现比(倍)", "自由现金流(亿元)", "资本开支/营收(%)",
+]
+SOLVENCY_COLS: List[str] = [
+    "年份", "资产负债率(%)", "有息负债(亿元)", "有息占比(%)",
+    "货币资金/有息负债(倍)", "利息保障倍数(倍)",
+]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 排版小工具
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def _fmt_years(v: Any) -> str:
+    """年份列表 → 「2020、2021」;空 → 「无」。
+
+    set 输入要排序 —— 集合迭代顺序不固定,会让同一份数据每次渲染出的
+    字符串不同(报告 diff 噪声)。
+    """
+    if not v:
+        return "无"
+    if isinstance(v, (set, frozenset)):
+        items = sorted(str(x) for x in v)
+    elif isinstance(v, (list, tuple)):
+        items = [str(x) for x in v]
+    else:
+        return str(v)
+    return "、".join(items) if items else "无"
+
+
+def _fmt_pair(a: Any, b: Any) -> str:
+    """两个数值拼成「a / b」;任一缺失显示 N/A。"""
+    return f"{_md_format_value(a)} / {_md_format_value(b)}"
+
+
+def _fmt_range(a: Any, b: Any) -> str:
+    """区间「min ~ max」;任一缺失 → N/A。"""
+    if a is None or b is None:
+        return "N/A"
+    return f"{_md_format_value(a)} ~ {_md_format_value(b)}"
+
+
+def _kv_table(rows: Sequence[Tuple[str, Any]]) -> List[str]:
+    """「指标 | 数值」两列表。"""
+    lines = ["| 指标 | 数值 |", "|------|------|"]
+    for name, value in rows:
+        lines.append(f"| {name} | {_md_format_value(value)} |")
+    return lines
+
+
+def _rows_table(rows: Sequence[Dict[str, Any]], cols: Sequence[str]) -> str:
+    """list[dict] → markdown 表格(列顺序按 cols,缺列显示 N/A)。
+
+    数字走 ``_md_format_number``(四舍五入 2 位),字符串走转义。
+    """
+    lines = [
+        "| " + " | ".join(_md_escape_cell(c) for c in cols) + " |",
+        "|" + "|".join(["------"] * len(cols)) + "|",
+    ]
+    for row in rows:
+        cells = [_md_format_number(row.get(c)) for c in cols]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def _render_points(items: Any) -> List[str]:
+    """优势 / 劣势条目 → markdown bullets。
+
+    接受两种形状:
+    - ``[{"point": "...", "evidence": "..."}]``(推荐,带依据)
+    - ``["..."]``(纯字符串,兼容 LLM 偷懒)
+    空 / 非 list → 「- 暂无」。
+    """
+    if not isinstance(items, list) or not items:
+        return ["- 暂无"]
+    out: List[str] = []
+    for it in items:
+        if isinstance(it, dict):
+            point = str(it.get("point") or it.get("title") or "").strip()
+            evidence = str(it.get("evidence") or it.get("basis") or "").strip()
+            if not point:
+                continue
+            out.append(f"- **{_md_escape_cell(point)}**")
+            if evidence:
+                out.append(f"  - 依据:{_md_escape_cell(evidence)}")
+        elif it is not None and str(it).strip():
+            out.append(f"- {_md_escape_cell(str(it).strip())}")
+    return out or ["- 暂无"]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 汇总表行
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def _dividend_summary_rows(
+    result: Dict[str, Any], s: Dict[str, Any],
+) -> List[Tuple[str, Any]]:
+    """「一、分红持续性 → 汇总」表的行。"""
+    stability = result.get("dividend_stability_years")
+    if stability is None:
+        stability = s.get("consecutive_years_in_window")
+    return [
+        # 连续性
+        ("连续分红年限(年)", stability),
+        ("窗口内分红年数", s.get("dividend_years")),
+        ("断档年份", _fmt_years(s.get("gap_years"))),
+        ("每股分红 CAGR(%)", s.get("dps_cagr_pct")),
+        ("每股分红下调年份", _fmt_years(s.get("dps_cut_years"))),
+        ("分红总额 CAGR(%)", s.get("dividend_total_cagr_pct")),
+        ("中期分配年份", _fmt_years(s.get("interim_dividend_years"))),
+        # 支付能力
+        ("分红率均值(%)", s.get("payout_ratio_mean_pct")),
+        ("分红率波动(标准差,%)", s.get("payout_ratio_std_pct")),
+        ("分红率区间(%)", _fmt_range(
+            s.get("payout_ratio_min_pct"), s.get("payout_ratio_max_pct"),
+        )),
+        ("分红率 >100% 的年份", _fmt_years(s.get("payout_over_100_years"))),
+        ("亏损年份仍分红", _fmt_years(s.get("payout_with_loss_years"))),
+        ("经营现金流覆盖倍数 最小值", s.get("ocf_coverage_min")),
+        ("经营现金流覆盖 <1 的年份", _fmt_years(s.get("ocf_coverage_below_1_years"))),
+        ("自由现金流覆盖倍数 最小值", s.get("fcf_coverage_min")),
+        ("自由现金流覆盖 <1 的年份", _fmt_years(s.get("fcf_coverage_below_1_years"))),
+        ("货币资金/分红 最小值(倍)", s.get("cash_to_dividend_min")),
+        # 分红来源
+        ("筹资净额/分红 最大值(倍)", s.get("financing_to_dividend_max")),
+        ("借钱分红嫌疑年份", _fmt_years(s.get("borrowing_to_pay_dividend_years"))),
+    ]
+
+
+def _operating_summary_rows(s: Dict[str, Any]) -> List[Tuple[str, Any]]:
+    """「二、经营稳定性 → 汇总」表的行。"""
+    return [
+        # 盈利
+        ("营收 CAGR(%)", s.get("revenue_cagr_pct")),
+        ("营收负增长年份", _fmt_years(s.get("revenue_negative_growth_years"))),
+        ("营收 YoY 波动(标准差,%)", s.get("revenue_yoy_std_pct")),
+        ("归母净利 CAGR(%)", s.get("net_profit_cagr_pct")),
+        ("归母净利负增长年份", _fmt_years(s.get("net_profit_negative_growth_years"))),
+        ("归母净利 YoY 波动(标准差,%)", s.get("net_profit_yoy_std_pct")),
+        ("归母净利亏损年份", _fmt_years(s.get("net_profit_loss_years"))),
+        ("毛利率 最低 / 波动(%)", _fmt_pair(
+            s.get("gross_margin_min_pct"), s.get("gross_margin_std_pct"),
+        )),
+        ("净利率 最低 / 波动(%)", _fmt_pair(
+            s.get("net_margin_min_pct"), s.get("net_margin_std_pct"),
+        )),
+        ("ROE 最低 / 波动(%)", _fmt_pair(
+            s.get("roe_min_pct"), s.get("roe_std_pct"),
+        )),
+        # 现金流质量
+        ("经营现金流为负年份", _fmt_years(s.get("ocf_negative_years"))),
+        ("净现比均值(倍)", s.get("ocf_to_net_profit_mean")),
+        ("净现比 <1 的年份", _fmt_years(s.get("ocf_to_net_profit_below_1_years"))),
+        ("自由现金流为负年份", _fmt_years(s.get("fcf_negative_years"))),
+        ("资本开支/营收 均值(%)", s.get("capex_to_revenue_mean_pct")),
+        # 偿债
+        ("资产负债率 最高(%)", s.get("debt_to_asset_max_pct")),
+        ("有息负债占比 最高(%)", s.get("interest_debt_ratio_max_pct")),
+        ("货币资金/有息负债 最低(倍)", s.get("cash_to_interest_debt_min")),
+        ("利息保障倍数 最低(倍)", s.get("interest_coverage_min")),
+    ]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 口径说明
+# ──────────────────────────────────────────────────────────────────────────────
+
+_CALIBER_NOTES: List[str] = [
+    "- **分红总额**:优先用 `capital_change_events` 公告披露的 `cash_dividend_total`,"
+    "其次用 (每 10 股派息 ÷ 10) × 当年总股本;事件缺失的年份退到现金流量表"
+    "「分配股利、利润或偿付利息支付的现金」(含利息,仅作估算)。",
+    "- **分红率(%)** = 分红总额 ÷ 归母净利润 × 100。亏损 / 零利润年份不计比率,"
+    "单列在「亏损年份仍分红」。送转股未折算进比率。",
+    "- **每股分红(元)** = Σ(每 10 股派息) ÷ 10。有送转的年份与前后年不可直接比较。",
+    "- **经营现金流覆盖(倍)** = 经营活动现金流量净额 ÷ 分红总额;"
+    "**自由现金流覆盖(倍)** = (经营现金流 − 购建固定资产等支付的现金) ÷ 分红总额"
+    "(资本开支缺失时不计算,避免高估)。",
+    "- **货币资金/分红(倍)** = 年末货币资金 ÷ 当年分红总额。",
+    "- **筹资净额/分红(倍)** = 筹资活动现金流量净额 ÷ 分红总额。"
+    "该比值 > 0 且自由现金流覆盖 < 1 的年份记为「借钱分红嫌疑」。",
+    "- **毛利率(%)** = (营业收入 − 营业成本) ÷ 营业收入;"
+    "**净利率(%)** = 归母净利润 ÷ 营业收入;"
+    "**ROE(%)** = 归母净利润 ÷ 期末归母权益。",
+    "- **净现比(倍)** = 经营现金流 ÷ 归母净利润(归母净利 ≤ 0 时不计)。",
+    "- **资产负债率(%)** = 总负债 ÷ 总资产。"
+    "**有息负债** = 短期借款 + 向中央银行借款 + 拆入资金 + 交易性金融负债 "
+    "+ 一年内到期的非流动负债 + 长期借款 + 应付债券 + 优先股 + 永续债 "
+    "+ 租赁负债 + 应付利息;无息负债 = 总负债 − 有息负债。",
+    "- **货币资金/有息负债(倍)**:有息负债为 0 时不计(不是 0 倍)。",
+    "- **利息保障倍数(倍)** = (营业利润 + 财务费用) ÷ 财务费用"
+    "(财务费用 ≤ 0、即净利息收入时不计)。",
+    "- **波动** = 总体标准差;**同比**只与相邻上一年比(窗口断档后的第一年不计);"
+    "**CAGR** 的年数按年份差算,首尾任一 ≤ 0 时不计。",
+]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 主函数
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def build_dividend_report(
+    result: Dict[str, Any],
+    *,
+    facts: Optional[Dict[str, Any]] = None,
+    chart_path: Optional[str] = None,
+    debt_chart_path: Optional[str] = None,
+    quarterly_chart_path: Optional[str] = None,
+    quarterly_table: Optional[pd.DataFrame] = None,
+    quarterly_section_title: Optional[str] = None,
+    company_name: Optional[str] = None,
+    stock_code: Optional[str] = None,
+    report_year: Optional[int] = None,
+    report_period: Optional[str] = None,
+    trend_years: Optional[int] = None,
+    dividend_yield_override: Optional[float] = None,
+    target_returns_table: Optional[List[Dict[str, Any]]] = None,
+    target_returns_current_price: Optional[float] = None,
+    target_returns_current_price_source: Optional[str] = None,
+    target_returns_current_price_date: Optional[str] = None,
+) -> str:
+    """渲染自包含的 markdown 报告(UTF-8,LF)。
+
+    Args:
+        result: LLM 输出 dict。读取 ``strengths`` / ``weaknesses`` /
+            ``watch_items``(兼容 ``risk_factors``)/ ``valuation`` /
+            ``dividend_yield`` / ``dividend_stability_years``。
+            **不读取也不渲染任何评分 / 评级字段。**
+        facts: ``sustainability.compute_sustainability`` 的输出
+            (``{window, dividend_sustainability, operating_stability}``)。
+            None / 缺字段时对应 section 显示「数据缺失」占位。
+        chart_path: 分红趋势图相对路径(相对 markdown 文件所在目录)。
+        debt_chart_path: 负债结构(有息 vs 无息)堆叠柱图相对路径。
+        quarterly_chart_path / quarterly_table / quarterly_section_title:
+            近两年季报营收图 / 宽表 / 子节标题;都没有时不渲染该子节。
+        company_name / stock_code / report_year / report_period: 标题与元数据。
+        trend_years: 窗口年数(facts.window 缺失时用于「数据范围」备注)。
+        dividend_yield_override: code 算的股息率(优先于 result 里的值)。
+        target_returns_table / target_returns_current_price /
+        target_returns_current_price_source / target_returns_current_price_date:
+            「目标股息率 → 反推市值」表(附录 A)及其当前价格基线。
+
+    Returns:
+        完整 markdown 字符串。
+    """
+    result = result or {}
+    facts = facts or {}
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # ── 标题 + 元数据 ──────────────────────────────────────────────────────
+    title = f"# 红利股分析报告 - {company_name or '未知公司'}"
+    if stock_code:
+        title += f" ({stock_code})"
+    if report_year is not None:
+        title += f" {report_year}年报"
+
+    header: List[str] = [title, "", f"> 生成时间: {timestamp}"]
+    if report_year is not None:
+        header.append(f"> 报告期: {report_year}年 {report_period or '未知'}")
+    window = facts.get("window") or {}
+    years = window.get("years") or []
+    if years:
+        header.append(f"> 分析窗口: {years[0]}-{years[-1]}(共 {len(years)} 年)")
+    elif trend_years:
+        header.append(f"> 分析窗口: 近 {trend_years} 年")
+    header += ["", "---", ""]
+
+    # ── 一、分红持续性 ──────────────────────────────────────────────────────
+    ds = facts.get("dividend_sustainability") or {}
+    ds_sum = ds.get("summary") or {}
+    ds_rows = ds.get("by_year") or []
+
+    sec_dividend: List[str] = ["## 一、分红持续性", ""]
+    if chart_path:
+        alt = f"{company_name or '公司'} 红利股关键指标趋势"
+        sec_dividend += [f"![{alt}]({chart_path})", ""]
+    sec_dividend += ["### 汇总", ""]
+    if ds_sum:
+        sec_dividend += _kv_table(_dividend_summary_rows(result, ds_sum)) + [""]
+    else:
+        sec_dividend += ["*（分红持续性指标数据缺失）*", ""]
+    sec_dividend += ["### 逐年数据", ""]
+    if ds_rows:
+        sec_dividend += [_rows_table(ds_rows, DIVIDEND_COLS), ""]
+        sec_dividend += [
+            "> **口径说明**:分红总额优先取公告披露值,事件缺失年份退到现金流量表"
+            "(含利息,仅估算);分红率分母为归母净利润,送转股未折算;"
+            "覆盖倍数 < 1 表示当年现金流不够覆盖分红。详见附录 B。",
+            "",
+        ]
+    else:
+        sec_dividend += ["*（逐年分红数据缺失）*", ""]
+    sec_dividend += ["---", ""]
+
+    # ── 二、经营稳定性 ──────────────────────────────────────────────────────
+    os_ = facts.get("operating_stability") or {}
+    os_sum = os_.get("summary") or {}
+    os_rows = os_.get("by_year") or []
+
+    sec_operating: List[str] = ["## 二、经营稳定性", "", "### 汇总", ""]
+    if os_sum:
+        sec_operating += _kv_table(_operating_summary_rows(os_sum)) + [""]
+    else:
+        sec_operating += ["*（经营稳定性指标数据缺失）*", ""]
+
+    sec_operating += ["### 盈利能力", ""]
+    if os_rows:
+        sec_operating += [_rows_table(os_rows, PROFIT_COLS), ""]
+    else:
+        sec_operating += ["*（盈利数据缺失）*", ""]
+
+    sec_operating += ["### 现金流质量", ""]
+    if os_rows:
+        sec_operating += [_rows_table(os_rows, CASHFLOW_COLS), ""]
+    else:
+        sec_operating += ["*（现金流数据缺失）*", ""]
+
+    sec_operating += ["### 偿债能力", ""]
+    if debt_chart_path:
+        alt = f"{company_name or '公司'} 负债结构"
+        sec_operating += [f"![{alt}]({debt_chart_path})", ""]
+    if os_rows:
+        sec_operating += [_rows_table(os_rows, SOLVENCY_COLS), ""]
+    else:
+        sec_operating += ["*（偿债数据缺失）*", ""]
+
+    # 季报营收(有数据才渲染)
+    if quarterly_chart_path or (
+        quarterly_table is not None and not quarterly_table.empty
+    ):
+        q_title = quarterly_section_title or "近两年季报收入变化"
+        sec_operating += [f"### {q_title}", ""]
+        if quarterly_chart_path:
+            alt = f"{company_name or '公司'} {q_title}"
+            sec_operating += [f"![{alt}]({quarterly_chart_path})", ""]
+        if quarterly_table is not None and not quarterly_table.empty:
+            sec_operating += [_df_to_markdown_table(quarterly_table), ""]
+            sec_operating += [
+                "> **口径说明**:取季报「主要会计数据」表的**本报告期**列 —— "
+                "Q1 为 1-3 月(单季),H1 为 1-6 月(半年累计),"
+                "Q3 为 7-9 月(单季)。三者窗口不同,横向比较请先看「覆盖窗口」列。",
+                "",
+            ]
+    sec_operating += ["---", ""]
+
+    # ── 三、优势 / 四、劣势 / 五、风险与关注点 ──────────────────────────────
+    sec_strengths: List[str] = ["## 三、优势", ""]
+    sec_strengths += _render_points(result.get("strengths"))
+    sec_strengths += ["", "---", ""]
+
+    sec_weaknesses: List[str] = ["## 四、劣势", ""]
+    sec_weaknesses += _render_points(result.get("weaknesses"))
+    sec_weaknesses += ["", "---", ""]
+
+    watch_items = result.get("watch_items")
+    if watch_items is None:
+        watch_items = result.get("risk_factors")
+    sec_watch: List[str] = ["## 五、风险与关注点", ""]
+    if isinstance(watch_items, list) and watch_items:
+        for item in watch_items:
+            sec_watch.append(f"- {_md_escape_cell(item)}")
+    else:
+        sec_watch.append("- 暂无")
+    sec_watch += ["", "---", ""]
+
+    # ── 附录 A、估值与股息率(不参与优劣判断) ────────────────────────────────
+    val = result.get("valuation") or {}
+    yield_value = (
+        dividend_yield_override
+        if dividend_yield_override is not None
+        else result.get("dividend_yield")
+    )
+    appendix_val: List[str] = [
+        "## 附录 A、估值与股息率",
+        "",
+        "> 本附录只提供估值与股息率的参考数据,**不参与**上文优势 / 劣势的判断。",
+        "",
+    ]
+    val_rows: List[Tuple[str, Any]] = [
+        ("股息率(%)", yield_value),
+        ("市盈率(倍)", val.get("pe_ratio")),
+        ("市净率(倍)", val.get("pb_ratio")),
+    ]
+    pe_pct, pb_pct = val.get("pe_percentile"), val.get("pb_percentile")
+    pe_rng, pb_rng = val.get("pe_range") or (), val.get("pb_range") or ()
+    if pe_pct is not None:
+        val_rows.append(("PE 历史分位(%)", round(float(pe_pct), 1)))
+    if len(pe_rng) >= 2:
+        val_rows.append(("PE 历史区间(倍)", f"{pe_rng[0]:.2f} ~ {pe_rng[1]:.2f}"))
+    if pb_pct is not None:
+        val_rows.append(("PB 历史分位(%)", round(float(pb_pct), 1)))
+    if len(pb_rng) >= 2:
+        val_rows.append(("PB 历史区间(倍)", f"{pb_rng[0]:.2f} ~ {pb_rng[1]:.2f}"))
+    samples = val.get("valuation_samples")
+    if samples and (pe_pct is not None or pb_pct is not None):
+        val_rows.append(("估值样本(交易日)", int(samples)))
+    appendix_val += _kv_table(val_rows) + [""]
+    appendix_val += [
+        "- **股息率(%)** = 每股分红 ÷ 当前股价 × 100。股价取 `stock_market_snapshot` "
+        "/ `stock_daily_price` 最近一日收盘价(前复权)。",
+    ]
+    if pe_pct is not None or pb_pct is not None:
+        appendix_val.append(
+            "- **历史分位(%)** = 当前值在近 "
+            f"{samples or 'N'} 个交易日中不超过它的比例;分位越低表示相对历史越便宜。"
+        )
+    appendix_val.append("")
+
+    if target_returns_table:
+        appendix_val += [
+            "### 目标股息率 → 反推市值",
+            "",
+            "若要达到以下股息率,公司市值 / 股价需达(根据当期年报派息 + 当期总股本反推):",
+            "",
+            "| 股息率 | 对应市值(亿元) | 对应价格(元/股) |",
+            "|------|------|------|",
+        ]
+        for row in target_returns_table:
+            try:
+                y = float(row.get("dividend_yield_pct"))
+                cap = float(row.get("implied_market_cap_yi"))
+                price = float(row.get("implied_price"))
+            except (TypeError, ValueError):
+                continue
+            appendix_val.append(f"| {y:.2f} | {cap:.2f} | {price:.2f} |")
+        if (
+            target_returns_current_price is not None
+            and target_returns_current_price > 0
+        ):
+            appendix_val.append(
+                f"| **当前价格** | **—** | **{target_returns_current_price:.2f}** |"
+            )
+        appendix_val.append("")
+        price_src = target_returns_current_price_source or "stock_market_snapshot"
+        price_date = target_returns_current_price_date or "最近交易日"
+        appendix_val += [
+            "> **计算口径**:implied_price = (年报派息 / 10) × 100 ÷ 目标股息率;"
+            "implied_market_cap = 总股本 × implied_price。"
+            "总股本取 `share_structure` 最新值;"
+            "派息取 `capital_change_events` 中 cash_dividend 事件的 `cash_per_10_shares`。"
+            f"当前价格取自 `{price_src}` 表 {price_date} 的收盘价(前复权)。",
+            "",
+        ]
+    appendix_val += ["---", ""]
+
+    # ── 附录 B、口径说明与数据范围 ──────────────────────────────────────────
+    appendix_caliber: List[str] = ["## 附录 B、口径说明与数据范围", ""]
+    if years:
+        appendix_caliber.append(
+            f"> **数据范围**:本报告基于 **{years[0]}-{years[-1]}** 共 "
+            f"**{len(years)} 年** 报告期数据。「连续分红年限」按 DB 回溯上限统计,"
+            "真实年限可能长于此;窗口外的历史未纳入判断。"
+        )
+    elif trend_years:
+        appendix_caliber.append(
+            f"> **数据范围**:本报告基于近 **{trend_years} 年** 报告期数据。"
+            "「连续分红年限」等长期口径在该窗口内统计,真实年限可能长于此。"
+        )
+    appendix_caliber += ["", "### 指标口径", ""]
+    appendix_caliber += _CALIBER_NOTES
+    appendix_caliber.append("")
+
+    return "\n".join(
+        header
+        + sec_dividend
+        + sec_operating
+        + sec_strengths
+        + sec_weaknesses
+        + sec_watch
+        + appendix_val
+        + appendix_caliber,
+    )

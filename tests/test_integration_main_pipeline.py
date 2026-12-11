@@ -163,29 +163,41 @@ def test_pipeline_writes_markdown_report(isolated_workspace):
     assert len(md_files) == 1, f"应生成 1 份报告,实际 {md_files}"
     content = md_files[0].read_text(encoding="utf-8")
 
-    # 关键 section(编号随负债结构是否出现而偏移,故只断言标题文字)
+    # 关键 section(报告结构:分红持续性 / 经营稳定性 / 优劣 / 关注点 / 附录)
     for title in [
-        "关键指标趋势",
-        "关键指标",
+        "一、分红持续性",
+        "二、经营稳定性",
         "盈利能力",
+        "现金流质量",
         "偿债能力",
-        "估值",
-        "风险因素",
-        "目标股息率",
+        "三、优势",
+        "四、劣势",
+        "五、风险与关注点",
+        "附录 A、估值与股息率",
+        "附录 B、口径说明与数据范围",
     ]:
         assert title in content, f"报告应含「{title}」section"
 
-    # 评级段已删
+    # 不做个股评分 / 评级
     assert "**投资评级" not in content, "报告不应含评级段"
+    assert "财务健康度评分" not in content, "报告不应含财务健康度评分"
 
-    # 关键指标 6 项
+    # 分红持续性汇总的关键指标
     for indicator in [
-        "股息率(%)", "分红率(%)", "连续分红年限(年)",
-        "自由现金流对分红覆盖率(倍)", "有息负债(亿元)", "有息负债占比(%)",
+        "连续分红年限(年)", "每股分红 CAGR(%)", "分红率均值(%)",
+        "经营现金流覆盖倍数 最小值", "自由现金流覆盖倍数 最小值",
+        "货币资金/分红 最小值(倍)", "借钱分红嫌疑年份",
     ]:
-        assert indicator in content, f"关键指标表应含「{indicator}」"
+        assert indicator in content, f"分红持续性汇总表应含「{indicator}」"
 
-    # 目标股息率表头
+    # 经营稳定性汇总的关键指标
+    for indicator in [
+        "营收 CAGR(%)", "归母净利亏损年份", "净现比均值(倍)",
+        "资产负债率 最高(%)", "利息保障倍数 最低(倍)",
+    ]:
+        assert indicator in content, f"经营稳定性汇总表应含「{indicator}」"
+
+    # 目标股息率表头(在附录 A)
     assert "对应市值(亿元)" in content and "对应价格(元/股)" in content
 
 
@@ -253,7 +265,9 @@ def test_pipeline_persists_skill_result(isolated_workspace):
         conn.close()
     assert row is not None, "skill_analysis_results 应有 dividend 记录"
     assert row[1] == 2024
-    assert row[3] in ("BUY", "HOLD", "SELL"), f"评级应为 BUY/HOLD/SELL,实际 {row[3]}"
+    # dividend skill 不做个股评分 / 评级 → investment_rating 列应为 NULL
+    # (评级由 summary skill 在「综合投资建议」里给)
+    assert row[3] is None, f"dividend 不应写评级,实际 {row[3]}"
 
 
 def test_real_db_untouched_by_tests(isolated_workspace):

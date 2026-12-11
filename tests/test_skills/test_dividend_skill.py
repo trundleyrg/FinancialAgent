@@ -1,18 +1,17 @@
 """红利股 skill 单元测试。"""
 from pathlib import Path
 
-import pandas as pd
 import pytest
 
 from src.skills import run_skill
-from src.skills.dividend.tools import (
+from src.skills.dividend.dividend_report import build_dividend_report
+from src.skills.dividend.dividend_tools import (
     _build_dividend_extra_columns,
     _compute_payout_from_events,
     _fmt_split_qty,
     _is_financial_data_empty,
     _round_half_up,
     _sum_dividend_from_events,
-    build_dividend_markdown,
     extract_dividend_info,
     query_dividend_events,
     query_dividend_events_by_year,
@@ -24,7 +23,7 @@ from src.skills.dividend.tools import (
 def stub_llm():
     """返还固定红利股分析 JSON 的 mock LLM。"""
     class _Resp:
-        content = '{"dividend_sustainability": "高", "investment_rating": "BUY", "reasoning": "test"}'
+        content = '{"strengths": [], "weaknesses": [], "watch_items": []}'
 
     class _LLM:
         def invoke(self, *args, **kwargs):
@@ -69,7 +68,7 @@ def test_run_skill_unknown_raises():
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# build_dividend_markdown
+# 报告生成(新结构见 tests/test_skills/test_dividend_report.py)
 # ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -88,171 +87,26 @@ _FULL_RESULT = {
 }
 
 
-def _sample_table() -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "营业收入(亿元)": [38.5, 40.4, 47.2],
-            "归母净利润(亿元)": [4.4, 7.8, 11.5],
-            "分红率(%)": [44.77, 53.72, 60.0],
-        },
-        index=["2022", "2023", "2024"],
-    )
 
 
-def test_build_dividend_markdown_basic_structure():
-    """完整 result + chart + table → 六段(无投资评级,行为变更)、顺序正确。"""
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path="charts/dividend_trend_2024.png",
-        table=_sample_table(),
-        company_name="东阿阿胶",
-        stock_code="000423",
-        report_year=2024,
-        report_period="FY",
-    )
-    # 标题含公司+代码+年份
-    assert "# 红利股分析报告 - 东阿阿胶 (000423) 2024年报" in md
-    # 关键指标趋势段含图 + 表
-    assert "## 一、关键指标趋势" in md
-    assert "![东阿阿胶 红利股关键指标趋势](charts/dividend_trend_2024.png)" in md
-    assert "营业收入(亿元)" in md
-    # 关键指标段含 dividend_yield 等
-    assert "## 二、关键指标" in md
-    assert "4.50" in md  # dividend_yield
-    assert "60.00" in md  # payout_ratio
-    # 评级段已删除(用户提交历史代码变更阶段要求)
-    assert "**投资评级" not in md, "报告中不应再有「投资评级」段"
-    assert "公司分红稳定,现金流充裕" not in md, (
-        "reasoning 也不再出现在报告中(评级段是 reasoning 唯一渲染位置)"
-    )
-    # 六段顺序:一 < 二 < 三 < 四 < 五 < 六
-    pos_one = md.index("## 一、")
-    pos_two = md.index("## 二、")
-    pos_three = md.index("## 三、")
-    pos_four = md.index("## 四、")
-    pos_five = md.index("## 五、")
-    pos_six = md.index("## 六、")
-    assert pos_one < pos_two < pos_three < pos_four < pos_five < pos_six
-    # 不应有「七、」段
-    assert "## 七、" not in md, "不应再有七、投资评级与理由 段"
 
 
-def test_build_dividend_markdown_chart_above_table():
-    """图相对路径必须在表格 markdown 之前出现(用户的『图在上、表格在下』要求)。"""
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path="charts/dividend_trend_2024.png",
-        table=_sample_table(),
-        company_name="东阿阿胶",
-        stock_code="000423",
-        report_year=2024,
-    )
-    chart_pos = md.index("(charts/dividend_trend_2024.png)")
-    # 找表格头部 "--- | --- | ---"(在 DataFrame 渲染出的 markdown 表格里)
-    # 表格头在第二行,特征是 "|" 分隔且有多个 "------"
-    import re
-    table_header_match = re.search(r"\|\s*-{3,}\s*\|", md)
-    assert table_header_match is not None, "应渲染出 markdown 表格"
-    assert chart_pos < table_header_match.start(), "图必须在表格之前出现"
 
 
-def test_build_dividend_markdown_without_chart():
-    """chart_path=None → 跳过图,但仍渲染表。"""
-    md = build_dividend_markdown(
-        _FULL_RESULT, chart_path=None, table=_sample_table(),
-        company_name="X", stock_code="000001", report_year=2024,
-    )
-    assert "![X 红利股关键指标趋势]" not in md
-    assert "营业收入(亿元)" in md
     # 评级段已删除,所以这里不再断言;保留表渲染验证
 
 
-def test_build_dividend_markdown_without_table():
-    """table=None 且 chart 存在 → 渲染图,跳过表,不出现『数据缺失』提示。"""
-    md = build_dividend_markdown(
-        _FULL_RESULT, chart_path="charts/dividend_trend_2024.png",
-        table=None, company_name="X", stock_code="000001", report_year=2024,
-    )
-    assert "(charts/dividend_trend_2024.png)" in md
-    # 仅在 chart 和 table 都缺失时才显示「数据缺失」
-    assert "趋势图/表数据缺失" not in md
 
 
-def test_build_dividend_markdown_both_missing_shows_placeholder():
-    """chart 和 table 都缺失 → 出现『数据缺失』占位文本。"""
-    md = build_dividend_markdown(
-        _FULL_RESULT, chart_path=None, table=None,
-        company_name="X", stock_code="000001", report_year=2024,
-    )
-    assert "趋势图/表数据缺失" in md
 
 
-def test_build_dividend_markdown_missing_nested_fields():
-    """result 缺 profitability/solvency/valuation → 用 N/A 填充,不应抛错。"""
-    partial = {
-        "dividend_yield": 3.0,
-        "payout_ratio": 50.0,
-        "investment_rating": "HOLD",
-        "reasoning": "数据不全",
-    }
-    md = build_dividend_markdown(
-        partial, chart_path=None, table=None,
-        company_name="Y", stock_code="000002", report_year=2023,
-    )
-    assert "毛利率(%) | N/A" in md
-    assert "资产负债率(%) | N/A" in md
-    assert "市盈率(倍) | N/A" in md
     # 评级段已删除,无需断言;子表 N/A 占位仍然走 fallback
 
 
-def test_build_dividend_markdown_reasoning_not_in_md():
-    """reasoning 不再渲染到 markdown 中(评级段删除后,reasoning 没有
-    渲染位置)。
-
-    评级与理由现在只在 skill_analysis_results 表中持久化;markdown 报告
-    只保留事实性数字 + 解释,不渲染 LLM 评级与推理文本。
-    """
-    tricky = dict(_FULL_RESULT)
-    tricky["reasoning"] = "评级高|低估|成长稳"
-    md = build_dividend_markdown(
-        tricky, chart_path=None, table=None,
-        company_name="Z", stock_code="000003", report_year=2024,
-    )
-    # reasoning 应不再出现
-    assert "评级高|低估|成长稳" not in md, (
-        "评级与理由已删除,reasoning 不应再渲染到 markdown"
-    )
-    assert "评级高" not in md
 
 
-def test_build_dividend_markdown_escapes_pipe_in_risk_factors():
-    """risk_factors list 项走 _md_escape_cell,`|` 转义为 `\\|`,未来嵌入表格不会被破坏。"""
-    tricky = dict(_FULL_RESULT)
-    tricky["risk_factors"] = ["行业政策|收紧", "原材料|涨价"]
-    md = build_dividend_markdown(
-        tricky, chart_path=None, table=None,
-        company_name="W", stock_code="000005", report_year=2024,
-    )
-    assert "- 行业政策\\|收紧" in md
-    assert "- 原材料\\|涨价" in md
 
 
-def test_build_dividend_markdown_risks_fallback():
-    """risk_factors 缺失或非 list → 走『暂无』分支,不抛错。"""
-    md = build_dividend_markdown(
-        _FULL_RESULT, chart_path=None, table=None,
-        company_name="A", stock_code="000004", report_year=2024,
-    )
-    assert "- 行业政策变化" in md
-    assert "- 原材料价格波动" in md
-
-    no_risks = dict(_FULL_RESULT)
-    no_risks["risk_factors"] = None
-    md2 = build_dividend_markdown(
-        no_risks, chart_path=None, table=None,
-        company_name="A", stock_code="000004", report_year=2024,
-    )
-    assert "- 暂无" in md2
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -280,26 +134,46 @@ def test_round_half_up_standard_rounding():
 
 
 def test_trend_table_values_rounded_to_two_decimals():
-    """趋势表数字 cell 四舍五入到 2 位小数。"""
-    table = pd.DataFrame(
-        {
-            "营业收入(亿元)": [38.51234, 40.455, 47.2],
-            "归母净利润(亿元)": [4.4321, 7.855, 11.50001],
-            "分红率(%)": [44.765, 53.725, 60.0],
+    """逐年表的数字 cell 四舍五入到 2 位小数。"""
+    facts = {
+        "window": {"years": ["2022", "2023", "2024"], "year_count": 3},
+        "dividend_sustainability": {
+            "summary": {},
+            "by_year": [
+                {
+                    "年份": "2022",
+                    "每股分红(元)": 0.3046793,
+                    "分红总额(亿元)": 38.51234,
+                    "分红率(%)": 44.765,
+                    "拆股情况": "无",
+                },
+                {
+                    "年份": "2023",
+                    "每股分红(元)": 0.6601386,
+                    "分红总额(亿元)": 40.455,
+                    "分红率(%)": 53.725,
+                    "拆股情况": "无",
+                },
+                {
+                    "年份": "2024",
+                    "每股分红(元)": 1.178,
+                    "分红总额(亿元)": 47.2,
+                    "分红率(%)": 60.0,
+                    "拆股情况": "无",
+                },
+            ],
         },
-        index=["2022", "2023", "2024"],
-    )
-    md = build_dividend_markdown(
-        _FULL_RESULT, chart_path=None, table=table,
-        company_name="X", stock_code="000001", report_year=2024,
+        "operating_stability": {"summary": {}, "by_year": []},
+    }
+    md = build_dividend_report(
+        {}, facts=facts, company_name="X", stock_code="000001", report_year=2024,
     )
     # 全部按四舍五入保留 2 位
     assert "38.51" in md
     assert "40.46" in md   # 40.455 四舍五入到 40.46(标准)
     assert "47.20" in md
-    assert "4.43" in md
-    assert "7.86" in md   # 7.855 四舍五入到 7.86
-    assert "11.50" in md  # 11.50001 四舍五入到 11.50
+    assert "0.30" in md
+    assert "0.66" in md
     assert "44.77" in md  # 44.765 标准四舍五入到 44.77
     assert "53.73" in md
     assert "60.00" in md
@@ -311,13 +185,19 @@ def test_trend_table_uses_bankers_rounding_correctly_differs():
     f"{1.235:.2f}" 银行家舍入 → "1.23"(5 前面是奇数 3 往偶数 2 方向)
     ROUND_HALF_UP 一律往上 → "1.24"
     """
-    table = pd.DataFrame(
-        {"x(%)": [1.235, 2.345]},
-        index=["2024", "2025"],
-    )
-    md = build_dividend_markdown(
-        _FULL_RESULT, chart_path=None, table=table,
-        company_name="X", stock_code="000001", report_year=2024,
+    facts = {
+        "window": {"years": ["2024", "2025"], "year_count": 2},
+        "dividend_sustainability": {
+            "summary": {},
+            "by_year": [
+                {"年份": "2024", "分红率(%)": 1.235},
+                {"年份": "2025", "分红率(%)": 2.345},
+            ],
+        },
+        "operating_stability": {"summary": {}, "by_year": []},
+    }
+    md = build_dividend_report(
+        {}, facts=facts, company_name="X", stock_code="000001", report_year=2024,
     )
     # 1.235 标准四舍五入 → 1.24(不是银行家的 1.23)
     assert "| 1.24 |" in md
@@ -326,43 +206,28 @@ def test_trend_table_uses_bankers_rounding_correctly_differs():
 
 
 def test_llm_result_metrics_rounded_to_two_decimals():
-    """LLM 结论表(float 字段)也走四舍五入 2 位。"""
+    """附录里的估值 / 股息率 float 字段也走四舍五入 2 位。"""
     tricky = {
         "dividend_yield": 4.555,        # → 4.56(标准)/ 4.56(银行家也入)
-        "payout_ratio": 60.005,          # → 60.01
         "dividend_stability_years": 10,  # int,保持 10
-        "cash_flow_coverage": 1.555,     # → 1.56
-        "financial_health_score": 82,    # int
-        "profitability": {
-            "gross_margin": 65.555,      # → 65.56
-            "net_margin": 25.0,          # → 25.00
-            "roe": 18.004,               # → 18.00
-        },
-        "solvency": {"debt_to_asset": 30.0},
         "valuation": {"pe_ratio": 15.205, "pb_ratio": 2.1},
-        "risk_factors": [],
-        "investment_rating": "BUY",
-        "reasoning": "ok",
+        "strengths": [],
+        "weaknesses": [],
+        "watch_items": [],
     }
-    md = build_dividend_markdown(
-        tricky, chart_path=None, table=None,
-        company_name="Y", stock_code="000002", report_year=2024,
+    facts = {
+        "window": {"years": ["2024"], "year_count": 1},
+        "dividend_sustainability": {"summary": {"dividend_years": 1}, "by_year": []},
+        "operating_stability": {"summary": {}, "by_year": []},
+    }
+    md = build_dividend_report(
+        tricky, facts=facts, company_name="Y", stock_code="000002", report_year=2024,
     )
     assert "4.56" in md   # dividend_yield
-    assert "60.01" in md  # payout_ratio
-    assert "1.56" in md   # cash_flow_coverage
-    assert "65.56" in md  # gross_margin
-    assert "25.00" in md  # net_margin
-    assert "18.00" in md  # roe
     assert "15.21" in md  # pe_ratio: 银行家 5 前面奇数 0 → 15.20;标准 5 往上 → 15.21
     assert "2.10" in md   # pb_ratio: 2.1 → 2.10
     # int 字段保持原样(不要变成 "10.00")
     assert "| 10 |" in md, "dividend_stability_years=10 应原样呈现"
-    # financial_health_score=82 不应在 markdown 出现(82 在关键指标段已剔除)
-    key_section = md[md.index("## 二、关键指标"):md.index("## 三、")]
-    assert "82" not in key_section, (
-        "财务健康度评分 82 不应在关键指标段出现(已被剔除)"
-    )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -526,24 +391,6 @@ def test_render_dividend_trend_chart_no_events_falls_back_to_cash_flow(tmp_path)
     assert table["分红率(%)"]["2023"] == 50.0
 
 
-def test_build_dividend_markdown_payout_ratio_override():
-    """payout_ratio_override 优先于 result['payout_ratio'](LLM 输出)。"""
-    result = dict(_FULL_RESULT, payout_ratio=99.0)  # LLM 估错
-    md_no_override = build_dividend_markdown(
-        result, chart_path=None, table=None,
-        company_name="X", stock_code="000001", report_year=2024,
-    )
-    # 没 override 时,99 出现在「分红率(%)」行
-    assert "99.00" in md_no_override
-
-    md_with_override = build_dividend_markdown(
-        result, chart_path=None, table=None,
-        company_name="X", stock_code="000001", report_year=2024,
-        payout_ratio_override=42.5,
-    )
-    # 有 override 时,99 不再出现,42.5 出现
-    assert "99.00" not in md_with_override
-    assert "42.50" in md_with_override
 
 
 def test_query_dividend_events_db_failure_returns_empty():
@@ -669,7 +516,7 @@ def test_render_dividend_trend_chart_returns_8_col_table(tmp_path):
     列结构(分红率表格只放分红相关 + 营收/净利变化,负债数据另起独立 section):
         营业收入 / 归母 / 分红总额 / 拆股 / 营收YoY / 净利YoY / 分红率
     注:**有息/无息负债** 不在本表,改由 render_debt_structure_chart +
-    build_dividend_markdown(debt_chart_path=...) 独立展示。
+    build_dividend_report(debt_chart_path=...) 独立展示。
     """
     multi_year_summary = {
         "2023": {
@@ -736,7 +583,7 @@ def test_skill_markdown_includes_extra_table_columns(tmp_path, monkeypatch):
     memory_dir.mkdir(parents=True)
 
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_all_financial_data",
+        "src.skills.dividend.dividend_skill.get_all_financial_data",
         lambda **kw: {
             "balance_sheet": {"total_assets": 1e10},
             "income_statement": {"net_profit": 1e8, "operating_revenue": 5e8},
@@ -747,7 +594,7 @@ def test_skill_markdown_includes_extra_table_columns(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_multi_year_financial_data",
+        "src.skills.dividend.dividend_skill.get_multi_year_financial_data",
         lambda **kw: {
             "2023": {
                 "consolidated_income_statement": {"operating_revenue": 5e8, "net_profit": 1e8},
@@ -761,24 +608,24 @@ def test_skill_markdown_includes_extra_table_columns(tmp_path, monkeypatch):
             },
         },
     )
-    monkeypatch.setattr("src.skills.dividend.skill.calculate_profitability", lambda *a, **k: {})
-    monkeypatch.setattr("src.skills.dividend.skill.calculate_liquidity", lambda *a, **k: {})
-    monkeypatch.setattr("src.skills.dividend.skill.calculate_solvency", lambda *a, **k: {})
-    monkeypatch.setattr("src.skills.dividend.skill.get_stock_market_data", lambda *a, **k: {"pe_pb_history": []})
-    monkeypatch.setattr("src.skills.dividend.skill.get_dividend_stats_with_fallback", lambda *a, **k: {})
-    monkeypatch.setattr("src.skills.dividend.skill.compute_dividend_stability_years", lambda *a, **k: 5)
-    monkeypatch.setattr("src.skills.dividend.skill._fetch_total_shares", lambda *a, **k: 1e8)
+    monkeypatch.setattr("src.skills.dividend.dividend_skill.calculate_profitability", lambda *a, **k: {})
+    monkeypatch.setattr("src.skills.dividend.dividend_skill.calculate_liquidity", lambda *a, **k: {})
+    monkeypatch.setattr("src.skills.dividend.dividend_skill.calculate_solvency", lambda *a, **k: {})
+    monkeypatch.setattr("src.skills.dividend.dividend_skill.get_stock_market_data", lambda *a, **k: {"pe_pb_history": []})
+    monkeypatch.setattr("src.skills.dividend.dividend_skill.get_dividend_stats_with_fallback", lambda *a, **k: {})
+    monkeypatch.setattr("src.skills.dividend.dividend_skill.compute_dividend_stability_years", lambda *a, **k: 5)
+    monkeypatch.setattr("src.skills.dividend.dividend_skill._fetch_total_shares", lambda *a, **k: 1e8)
     # 2023:纯派现(每 10 股 5 元,1 亿股 → 5e7 → 0.5 亿)
     # 2024:送转+派息(每 10 股派 5 元送 2 转 1,1.2 亿股 → 6e7 → 0.5 亿)
     monkeypatch.setattr(
-        "src.skills.dividend.skill.query_dividend_events",
+        "src.skills.dividend.dividend_skill.query_dividend_events",
         lambda *a, **k: [
             {"event_type": "combination", "cash_per_10_shares": 5.0,
              "bonus_shares_per_10": 2.0, "capitalized_shares_per_10": 1.0},
         ],
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.query_dividend_events_by_year",
+        "src.skills.dividend.dividend_skill.query_dividend_events_by_year",
         lambda *a, **k: {
             "2023": [{"event_type": "cash_dividend", "cash_per_10_shares": 5.0,
                       "bonus_shares_per_10": 0.0, "capitalized_shares_per_10": 0.0}],
@@ -787,7 +634,7 @@ def test_skill_markdown_includes_extra_table_columns(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.fetch_total_shares_by_year",
+        "src.skills.dividend.dividend_skill.fetch_total_shares_by_year",
         lambda *a, **k: {"2023": 1e8, "2024": 1.2e8},
     )
 
@@ -802,11 +649,11 @@ def test_skill_markdown_includes_extra_table_columns(tmp_path, monkeypatch):
         def invoke(self, x): return self._inner.invoke(x)
 
     monkeypatch.setattr(
-        "src.skills.dividend.skill.ChatPromptTemplate.from_messages",
+        "src.skills.dividend.dividend_skill.ChatPromptTemplate.from_messages",
         lambda msgs: _Chain(fake_chain),
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.save_skill_result", lambda *a, **k: True,
+        "src.skills.dividend.dividend_skill.save_skill_result", lambda *a, **k: True,
     )
 
     state = {
@@ -818,14 +665,26 @@ def test_skill_markdown_includes_extra_table_columns(tmp_path, monkeypatch):
 
     md_file = memory_dir / f"分析报告_分红_{company_name}_{stock_code}_2024.md"
     content = md_file.read_text(encoding="utf-8")
-    # 新 2 列的表头必须出现
-    assert "分红总金额(亿元)" in content
+    # 新报告结构:持续性 / 稳定性 / 优势 / 劣势 / 关注点
+    for heading in (
+        "## 一、分红持续性", "## 二、经营稳定性",
+        "## 三、优势", "## 四、劣势", "## 五、风险与关注点",
+    ):
+        assert heading in content, f"报告应含「{heading}」"
+    # 分红持续性逐年表的表头必须出现
+    assert "分红总额(亿元)" in content
     assert "拆股情况" in content
+    assert "经营现金流覆盖(倍)" in content
+    assert "自由现金流覆盖(倍)" in content
     # 2023 拆股=无,2024 拆股=10送2转1
     assert "| 无 |" in content
     assert "10送2转1" in content
     # 金额(亿元)四舍五入 2 位
     assert "0.50" in content
+    # 经营稳定性三张子表
+    assert "### 盈利能力" in content
+    assert "### 现金流质量" in content
+    assert "### 偿债能力" in content
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -852,7 +711,7 @@ def test_skill_writes_dividend_markdown_report(tmp_path, monkeypatch):
 
     # ── mock 数据抓取 ──
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_all_financial_data",
+        "src.skills.dividend.dividend_skill.get_all_financial_data",
         lambda **kw: {
             "balance_sheet": {"total_assets": 1e10},
             "income_statement": {"net_profit": 1e8, "operating_revenue": 5e8},
@@ -863,7 +722,7 @@ def test_skill_writes_dividend_markdown_report(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_multi_year_financial_data",
+        "src.skills.dividend.dividend_skill.get_multi_year_financial_data",
         lambda **kw: {
             "2022": {
                 "consolidated_income_statement": {"operating_revenue": 4e8, "net_profit": 8e7},
@@ -878,47 +737,47 @@ def test_skill_writes_dividend_markdown_report(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.calculate_profitability",
+        "src.skills.dividend.dividend_skill.calculate_profitability",
         lambda inc, bs: {"gross_margin": 60, "net_margin": 20, "roe": 15},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.calculate_liquidity",
+        "src.skills.dividend.dividend_skill.calculate_liquidity",
         lambda bs: {"current_ratio": 2.0},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.calculate_solvency",
+        "src.skills.dividend.dividend_skill.calculate_solvency",
         lambda bs, inc: {"debt_to_asset": 30},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_stock_market_data",
+        "src.skills.dividend.dividend_skill.get_stock_market_data",
         lambda code: {"pe_pb_history": []},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_dividend_stats_with_fallback",
+        "src.skills.dividend.dividend_skill.get_dividend_stats_with_fallback",
         lambda code, years=5: {"avg_dividend_yield": 4.0},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.compute_dividend_stability_years",
+        "src.skills.dividend.dividend_skill.compute_dividend_stability_years",
         lambda *a, **k: 5,
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill._fetch_total_shares",
+        "src.skills.dividend.dividend_skill._fetch_total_shares",
         lambda *a, **k: 1e9,
     )
     # events 路径:申报分红事件 + 多年度 shares
     # 净利 1e8,total_shares 1e9,每 10 股派 0.5 元 → 5e7 → 50% 分红率
     monkeypatch.setattr(
-        "src.skills.dividend.skill.query_dividend_events",
+        "src.skills.dividend.dividend_skill.query_dividend_events",
         lambda *a, **k: [{"event_type": "cash_dividend", "cash_per_10_shares": 0.5}],
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.query_dividend_events_by_year",
+        "src.skills.dividend.dividend_skill.query_dividend_events_by_year",
         lambda *a, **k: {
             "2023": [{"event_type": "cash_dividend", "cash_per_10_shares": 0.5}],
         },
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.fetch_total_shares_by_year",
+        "src.skills.dividend.dividend_skill.fetch_total_shares_by_year",
         lambda *a, **k: {"2023": 1e9},
     )
 
@@ -930,7 +789,7 @@ def test_skill_writes_dividend_markdown_report(tmp_path, monkeypatch):
         captured_ctx.update(input_context or {})
         return True
 
-    monkeypatch.setattr("src.skills.dividend.skill.save_skill_result", fake_save)
+    monkeypatch.setattr("src.skills.dividend.dividend_skill.save_skill_result", fake_save)
 
     fake_chain = MagicMock()
     fake_chain.invoke.return_value = llm_result
@@ -945,7 +804,7 @@ def test_skill_writes_dividend_markdown_report(tmp_path, monkeypatch):
             return self._inner.invoke(x)
 
     monkeypatch.setattr(
-        "src.skills.dividend.skill.ChatPromptTemplate.from_messages",
+        "src.skills.dividend.dividend_skill.ChatPromptTemplate.from_messages",
         lambda msgs: _Chain(fake_chain),
     )
 
@@ -1056,7 +915,7 @@ def test_skill_fails_fast_when_financial_data_empty(monkeypatch, tmp_path):
 
     # 财务数据全空(模拟 PDF 解析失败)
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_all_financial_data",
+        "src.skills.dividend.dividend_skill.get_all_financial_data",
         lambda **kw: {
             "balance_sheet": {},
             "income_statement": {},
@@ -1076,7 +935,7 @@ def test_skill_fails_fast_when_financial_data_empty(monkeypatch, tmp_path):
         return True
 
     monkeypatch.setattr(
-        "src.skills.dividend.skill.save_skill_result", fake_save,
+        "src.skills.dividend.dividend_skill.save_skill_result", fake_save,
     )
 
     state = {
@@ -1110,7 +969,7 @@ def test_skill_fails_fast_when_financial_data_none(monkeypatch, tmp_path):
     memory_dir.mkdir(parents=True)
 
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_all_financial_data",
+        "src.skills.dividend.dividend_skill.get_all_financial_data",
         lambda **kw: None,
     )
 
@@ -1132,7 +991,7 @@ def test_skill_fails_fast_when_financial_data_none(monkeypatch, tmp_path):
 def test_skill_payout_ratio_override_llm_value(tmp_path, monkeypatch):
     """端到端:LLM 估错的 payout_ratio(99%)会被 skill 用 events 算的 50% 覆盖。
 
-    验证 build_dividend_markdown 的 payout_ratio_override 在 skill run() 里真的传了进来。
+    验证 build_dividend_report 的 payout_ratio_override 在 skill run() 里真的传了进来。
     """
     from unittest.mock import MagicMock
 
@@ -1144,7 +1003,7 @@ def test_skill_payout_ratio_override_llm_value(tmp_path, monkeypatch):
     memory_dir.mkdir(parents=True)
 
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_all_financial_data",
+        "src.skills.dividend.dividend_skill.get_all_financial_data",
         lambda **kw: {
             "balance_sheet": {"total_assets": 1e10},
             "income_statement": {"net_profit": 1e8, "operating_revenue": 5e8},
@@ -1155,7 +1014,7 @@ def test_skill_payout_ratio_override_llm_value(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_multi_year_financial_data",
+        "src.skills.dividend.dividend_skill.get_multi_year_financial_data",
         lambda **kw: {
             "2024": {
                 "consolidated_income_statement": {"operating_revenue": 5e8, "net_profit": 1e8},
@@ -1165,43 +1024,43 @@ def test_skill_payout_ratio_override_llm_value(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.calculate_profitability",
+        "src.skills.dividend.dividend_skill.calculate_profitability",
         lambda inc, bs: {},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.calculate_liquidity",
+        "src.skills.dividend.dividend_skill.calculate_liquidity",
         lambda bs: {},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.calculate_solvency",
+        "src.skills.dividend.dividend_skill.calculate_solvency",
         lambda bs, inc: {},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_stock_market_data",
+        "src.skills.dividend.dividend_skill.get_stock_market_data",
         lambda code: {"pe_pb_history": []},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_dividend_stats_with_fallback",
+        "src.skills.dividend.dividend_skill.get_dividend_stats_with_fallback",
         lambda code, years=5: {},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.compute_dividend_stability_years",
+        "src.skills.dividend.dividend_skill.compute_dividend_stability_years",
         lambda *a, **k: 5,
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill._fetch_total_shares",
+        "src.skills.dividend.dividend_skill._fetch_total_shares",
         lambda *a, **k: 1e9,
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.query_dividend_events",
+        "src.skills.dividend.dividend_skill.query_dividend_events",
         lambda *a, **k: [{"event_type": "cash_dividend", "cash_per_10_shares": 0.5}],
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.query_dividend_events_by_year",
+        "src.skills.dividend.dividend_skill.query_dividend_events_by_year",
         lambda *a, **k: {},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.fetch_total_shares_by_year",
+        "src.skills.dividend.dividend_skill.fetch_total_shares_by_year",
         lambda *a, **k: {},
     )
 
@@ -1224,11 +1083,11 @@ def test_skill_payout_ratio_override_llm_value(tmp_path, monkeypatch):
             return self._inner.invoke(x)
 
     monkeypatch.setattr(
-        "src.skills.dividend.skill.ChatPromptTemplate.from_messages",
+        "src.skills.dividend.dividend_skill.ChatPromptTemplate.from_messages",
         lambda msgs: _Chain(fake_chain),
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.save_skill_result",
+        "src.skills.dividend.dividend_skill.save_skill_result",
         lambda *a, **k: True,
     )
 
@@ -1347,47 +1206,8 @@ def test_extract_dividend_info_yield_none_when_no_events():
     assert info["dividend_yield"] is None
 
 
-def test_build_dividend_markdown_yield_override_used():
-    """dividend_yield_override 优先于 LLM 估算的 dividend_yield。"""
-    # LLM 估 4.5,但 skill 算出来的是 5.38,应被 override
-    result = dict(_FULL_RESULT, dividend_yield=4.5)
-    md = build_dividend_markdown(
-        result,
-        chart_path="charts/dividend_trend_2024.png",
-        table=_sample_table(),
-        company_name="测试公司",
-        stock_code="999999",
-        report_year=2024,
-        dividend_yield_override=5.38,
-    )
-    # 关键指标段:dividend_yield_override 应出现,4.50 不应出现
-    assert "5.38" in md, "skill 算的 5.38% 应在 markdown 中"
-    # 4.50 仍可能在其它地方(比如其它指标的 LLM 值);但 yield 这一行应是 5.38
-    # 简化:确保 dividend_yield_override 唯一出现一次(在关键指标段)
-    # 这里只检查 yield 表里的值
-    key_section = md[md.index("## 二、关键指标"):md.index("## 三、")]
-    assert "5.38" in key_section
-    assert "4.50" not in key_section, (
-        f"关键指标段的股息率应是 override 5.38,不是 LLM 估算的 4.50"
-    )
 
 
-def test_build_dividend_markdown_yield_falls_back_to_llm_when_no_override():
-    """dividend_yield_override=None → 用 LLM 估算的 dividend_yield(向后兼容)。"""
-    result = dict(_FULL_RESULT, dividend_yield=4.5)
-    md = build_dividend_markdown(
-        result,
-        chart_path="charts/dividend_trend_2024.png",
-        table=_sample_table(),
-        company_name="X",
-        stock_code="000001",
-        report_year=2024,
-        # dividend_yield_override 不传 → None
-    )
-    key_section = md[md.index("## 二、关键指标"):md.index("## 三、")]
-    assert "4.50" in key_section, (
-        "无 override 时应回落到 LLM 估算的 4.50%(向后兼容)"
-    )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1418,7 +1238,7 @@ def test_compute_debt_breakdown_basic():
         "interest_payable": 0,
         "total_liabilities": 1_500_000_000.0,
     }
-    from src.skills.dividend.tools import compute_debt_breakdown
+    from src.skills.dividend.dividend_tools import compute_debt_breakdown
 
     interest, non_interest, total, interest_pct, non_interest_pct = compute_debt_breakdown(bs_dict)
     assert interest == 700_000_000.0
@@ -1430,7 +1250,7 @@ def test_compute_debt_breakdown_basic():
 
 def test_compute_debt_breakdown_handles_missing_fields():
     """缺字段时按 0 处理,不抛错。"""
-    from src.skills.dividend.tools import compute_debt_breakdown
+    from src.skills.dividend.dividend_tools import compute_debt_breakdown
 
     bs_dict = {"total_liabilities": 100.0}  # 其他全 None
     interest, non_interest, total, _, _ = compute_debt_breakdown(bs_dict)
@@ -1441,7 +1261,7 @@ def test_compute_debt_breakdown_handles_missing_fields():
 
 def test_compute_debt_breakdown_handles_no_total():
     """total_liabilities 缺失 → 返回 (0, 0, 0, 0.0, 0.0)。"""
-    from src.skills.dividend.tools import compute_debt_breakdown
+    from src.skills.dividend.dividend_tools import compute_debt_breakdown
 
     interest, non_interest, total, i_pct, ni_pct = compute_debt_breakdown({})
     assert interest == 0
@@ -1457,7 +1277,7 @@ def test_compute_debt_breakdown_falls_back_to_current_noncurrent():
     真实场景:000423 2020-2024 的 PDF 解析漏掉 total_liabilities 字段,
     但 total_current_liabilities 有值,total_non_current_liabilities 可能为 None。
     """
-    from src.skills.dividend.tools import compute_debt_breakdown
+    from src.skills.dividend.dividend_tools import compute_debt_breakdown
 
     bs = {
         # total_liabilities 缺失 — 触发 fallback
@@ -1498,7 +1318,7 @@ def test_compute_revenue_profit_changes_basic():
         revenue_cagr(2020→2024) = (59.21/34.09)^(1/4) - 1 = 14.79%
         profit_cagr = (15.57/0.43)^(1/4) - 1 ≈ 145%(低基数)
     """
-    from src.skills.dividend.tools import compute_revenue_profit_changes
+    from src.skills.dividend.dividend_tools import compute_revenue_profit_changes
 
     multi_year = {
         "2020": {"operating_revenue": 34.09e8, "net_profit": 0.43e8},
@@ -1527,7 +1347,7 @@ def test_compute_revenue_profit_changes_basic():
 
 def test_compute_revenue_profit_changes_empty_data():
     """空数据 → 返回空 dict。"""
-    from src.skills.dividend.tools import compute_revenue_profit_changes
+    from src.skills.dividend.dividend_tools import compute_revenue_profit_changes
 
     result = compute_revenue_profit_changes({})
     assert result["revenue_yoy"] == []
@@ -1551,7 +1371,7 @@ def test_build_dividend_extra_columns_includes_debt_and_yoy():
         有息负债(亿元), 无息负债(亿元), 有息占比(%)
     """
     import pandas as pd
-    from src.skills.dividend.tools import _build_dividend_extra_columns
+    from src.skills.dividend.dividend_tools import _build_dividend_extra_columns
 
     multi_year_summary = {
         "2020": {"operating_revenue": 34.09e8, "net_profit": 0.43e8},
@@ -1589,28 +1409,6 @@ def test_build_dividend_extra_columns_includes_debt_and_yoy():
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def test_build_dividend_markdown_interest_debt_ratio_in_section():
-    """build_dividend_markdown 应在「二、关键指标」加有息负债占比行。"""
-    result = dict(
-        _FULL_RESULT,
-        interest_debt_ratio = 46.67,  # code 算
-        total_interest_bearing_debt = 7.0,  # 亿
-        total_non_interest_bearing_debt = 8.0,  # 亿
-    )
-    md = build_dividend_markdown(
-        result,
-        chart_path="charts/dividend_trend_2024.png",
-        table=_sample_table(),
-        company_name="东阿阿胶",
-        stock_code="000423",
-        report_year=2024,
-        interest_debt_ratio_override=46.67,
-    )
-    key_section = md[md.index("## 二、关键指标"):md.index("## 三、")]
-    assert "有息负债" in key_section or "Interest" in key_section, (
-        "关键指标段应包含有息负债信息"
-    )
-    assert "46.67" in key_section, "有息负债占比应在 markdown 中"
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1620,7 +1418,7 @@ def test_build_dividend_markdown_interest_debt_ratio_in_section():
 
 def test_render_debt_structure_chart_creates_stacked_bar(tmp_path):
     """render_debt_structure_chart 输出堆叠柱图 PNG(有息 + 无息)。"""
-    from src.skills.dividend.tools import render_debt_structure_chart
+    from src.skills.dividend.dividend_tools import render_debt_structure_chart
 
     debt_by_year = {
         "2020": {"short_term_borrowings": 0, "long_term_borrowings": 0,
@@ -1646,7 +1444,7 @@ def test_render_debt_structure_chart_creates_stacked_bar(tmp_path):
 
 def test_render_debt_structure_chart_handles_empty_data(tmp_path):
     """空数据 → 不抛错,生成空图。"""
-    from src.skills.dividend.tools import render_debt_structure_chart
+    from src.skills.dividend.dividend_tools import render_debt_structure_chart
 
     out = tmp_path / "empty.png"
     # 不抛错
@@ -1663,7 +1461,7 @@ def test_render_debt_structure_chart_no_cjk_font_warnings(tmp_path, recwarn):
     """
     import warnings
 
-    from src.skills.dividend.tools import render_debt_structure_chart
+    from src.skills.dividend.dividend_tools import render_debt_structure_chart
 
     out = tmp_path / "no_warning.png"
     render_debt_structure_chart(
@@ -1685,69 +1483,8 @@ def test_render_debt_structure_chart_no_cjk_font_warnings(tmp_path, recwarn):
     )
 
 
-def test_build_dividend_markdown_has_separate_debt_section():
-    """build_dividend_markdown 在传 debt_chart_path/debt_table 时新增独立 section。
-
-    关键:负债结构 section 不与分红率趋势表混排 —— 应有独立的 ## 段标题。
-    """
-    debt_table = pd.DataFrame({
-        "年份": ["2020", "2021", "2022", "2023", "2024"],
-        "有息负债(亿元)": [0.0, 0.0, 0.0, 2.5, 4.0],
-        "无息负债(亿元)": [9.4, 12.0, 12.5, 11.5, 12.5],
-        "总负债(亿元)": [9.4, 12.0, 12.5, 14.0, 16.5],
-        "有息占比(%)": [0.0, 0.0, 0.0, 17.86, 24.24],
-    }, index=["2020", "2021", "2022", "2023", "2024"])
-
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path="charts/dividend_trend_2024.png",
-        table=_sample_table(),
-        company_name="东阿阿胶",
-        stock_code="000423",
-        report_year=2024,
-        debt_chart_path="charts/debt_structure_2024.png",
-        debt_table=debt_table,
-    )
-
-    # 1. 独立 section 标题
-    assert "## " in md and "负债结构" in md, (
-        "应有独立的「负债结构」section 标题"
-    )
-
-    # 2. 负债结构 section 在「关键指标趋势」之后、「关键指标」之前或之后
-    debt_pos = md.index("负债结构")
-    trend_pos = md.index("关键指标趋势")
-    # 负债结构不应该是「关键指标趋势」同一 section(同一句话)
-    assert "关键指标趋势" not in md[debt_pos-30:debt_pos+30], (
-        "负债结构不应混入「关键指标趋势」section"
-    )
-
-    # 3. 包含独立的图与表(独立路径引用)
-    assert "debt_structure_2024.png" in md, (
-        "应有独立的负债结构图(chart_path)"
-    )
-
-    # 4. 表格内容
-    assert "有息负债" in md
-    assert "无息负债" in md
-    assert "有息占比" in md
-    assert "2024" in md  # 表格里有年份数据
 
 
-def test_build_dividend_markdown_no_debt_section_when_no_data():
-    """不传 debt_chart_path/debt_table → 不应有负债结构 section。"""
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path="charts/dividend_trend_2024.png",
-        table=_sample_table(),
-        company_name="X",
-        stock_code="000001",
-        report_year=2024,
-    )
-    # 无负债数据 → 不应有独立「负债结构」section 标题
-    assert "## " in md and "负债结构" not in md, (
-        "不传 debt 数据时不应有负债结构 section"
-    )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1789,31 +1526,6 @@ def test_render_dividend_trend_chart_payout_ratio_column_is_last(tmp_path):
     assert payout_col["2024"] is not None
 
 
-def test_build_dividend_markdown_includes_payout_ratio_calculation_note():
-    """趋势表后必须有口径注释:「分红率仅计现金分红,送转股未折算」。
-
-    防止投资者误读:严格 payout_ratio = cash / net_profit,
-    送股/转增虽在「拆股情况」列展示了,但未折算进分红率。
-    """
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path="charts/dividend_trend_2024.png",
-        table=_sample_table(),
-        company_name="东阿阿胶",
-        stock_code="000423",
-        report_year=2024,
-    )
-    # 注释必须出现且含关键警告
-    assert "口径说明" in md, "趋势表后应注明计算口径"
-    assert "现金分红" in md
-    assert "送转股" in md or "送股" in md
-    assert "未折算" in md
-    # 注释应在「## 一、关键指标趋势」之后、「## 二、关键指标」之前
-    trend_section_pos = md.index("## 一、关键指标趋势")
-    next_section_pos = md.index("## 二、", trend_section_pos)
-    note_pos = md.find("口径说明")
-    assert note_pos > trend_section_pos, "注释应在一、关键指标趋势之后"
-    assert note_pos < next_section_pos, "注释应在二、关键指标之前"
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1821,237 +1533,20 @@ def test_build_dividend_markdown_includes_payout_ratio_calculation_note():
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def test_build_dividend_markdown_omits_financial_health_score():
-    """「二、关键指标」表里不应再有「财务健康度评分(0-100)」一行。
-
-    背景:LLM 评分在 NO_LLM / 非完整 LLM 环境下恒 N/A,留在表里观感差;
-    用户要求剔除(实际想要评分请直接看八、投资评级)。
-    """
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None,
-        table=None,
-        company_name="X",
-        stock_code="000001",
-        report_year=2024,
-    )
-    key_section = md[md.index("## 二、关键指标"):md.index("## 三、")]
-    assert "财务健康度评分" not in key_section, (
-        "二、关键指标表里不应再有「财务健康度评分」行"
-    )
-    # 即使 _FULL_RESULT 含 financial_health_score=82,该整数值也不应泄漏到关键指标段
-    assert "82" not in key_section, (
-        "财务健康度评分对应的整数值不应泄漏到关键指标段"
-    )
 
 
-def test_build_dividend_markdown_adds_data_scope_note_with_trend_years():
-    """trend_years=5 → 二、关键指标段加「数据范围」备注,提示读者
-    「连续分红年限」等长期口径基于近 5 年窗口,真实年限可能更久。
-
-    用户提交历史代码变更阶段提出的要求:不出具超 5 年回溯,但报告里
-    必须告诉读者这一点。
-    """
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None,
-        table=None,
-        company_name="测试",
-        stock_code="000001",
-        report_year=2024,
-        trend_years=5,
-    )
-    key_section = md[md.index("## 二、关键指标"):md.index("## 三、")]
-    # 关键三要素:trend_years 数字 + 「数据范围」关键词 + 「连续分红年限」提醒
-    assert "数据范围" in key_section, "应有「数据范围」备注"
-    assert "近 **5 年**" in key_section, (
-        "数据范围备注应包含 trend_years 数字(粗体格式)"
-    )
-    assert "连续分红年限" in key_section, (
-        "应提醒读者「连续分红年限」依赖窗口"
-    )
-    assert "实际" in key_section, "应说明真实年限可能长于此"
 
 
-def test_build_dividend_markdown_omits_data_scope_note_without_trend_years():
-    """trend_years=None → 不应显示「数据范围」备注。
-
-    兼容旧调用方:不传 trend_years 时报告不含数据范围备注。
-    """
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None,
-        table=None,
-        company_name="X",
-        stock_code="000001",
-        report_year=2024,
-        # trend_years 不传 → None
-    )
-    key_section = md[md.index("## 二、关键指标"):md.index("## 三、")]
-    assert "数据范围" not in key_section, (
-        "未传 trend_years 时不应有「数据范围」备注"
-    )
 
 
-def test_build_dividend_markdown_data_scope_note_uses_actual_years():
-    """trend_years=8 → 数据范围备注里的数字也应为 8(不写死)。"""
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None,
-        table=None,
-        company_name="X",
-        stock_code="000001",
-        report_year=2024,
-        trend_years=8,
-    )
-    key_section = md[md.index("## 二、关键指标"):md.index("## 三、")]
-    assert "近 **8 年**" in key_section, (
-        "数据范围备注应使用实际传入的 trend_years(8)"
-    )
-    assert "近 **5 年**" not in key_section
 
 
-def test_build_dividend_markdown_includes_metric_explanations():
-    """「指标解释」段跟在「二、关键指标」表后,含 6 项关键指标口径。
-
-    6 项:
-        股息率 / 分红率 / 连续分红年限 / 自由现金流对分红覆盖率 /
-        有息负债 / 有息负债占比
-    """
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None,
-        table=None,
-        company_name="X",
-        stock_code="000001",
-        report_year=2024,
-    )
-    # 段标题
-    assert "### 指标解释" in md, "应有「指标解释」段标题"
-    # 段位置:必须在「二、关键指标」之后、「三、」之前(独立段)
-    explanation_section_pos = md.index("### 指标解释")
-    section_two_pos = md.index("## 二、关键指标")
-    section_three_pos = md.index("## 三、")
-    assert section_two_pos < explanation_section_pos < section_three_pos, (
-        "「指标解释」应在「二、关键指标」之后、「三、」之前"
-    )
-
-    # 6 项关键指标口径必须出现
-    for metric in [
-        "股息率",
-        "分红率",
-        "连续分红年限",
-        "自由现金流对分红覆盖率",
-        "有息负债",
-        "有息负债占比",
-    ]:
-        assert metric in md, f"「指标解释」应包含「{metric}」的口径说明"
 
 
-def test_build_dividend_markdown_dividend_yield_explanation_references_stock_daily_price():
-    """股息率口径说明应明确「股价取自 stock_daily_price 最近一日收盘价」。
-
-    防止读者去搜别的概念算法;实际就是 stock_daily_price 表最后一行的
-    close_price,前复权(qfq)。
-    """
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None,
-        table=None,
-        company_name="X",
-        stock_code="000001",
-        report_year=2024,
-    )
-    # 在「指标解释」段内,股息率行含 stock_daily_price 引用 + 收盘价关键词
-    explanation_idx = md.index("### 指标解释")
-    # 段结束于下一个 "---" 分隔线或 "## " 段标题
-    end_idx = md.index("\n---\n", explanation_idx)
-    explanation_section = md[explanation_idx:end_idx]
-    # 找到「股息率」(非「股息率(%)」行 — 由于 ★标记★ 在用粗体格式
-    # 实际渲染为 "**股息率**(%) = ..." 起头)
-    yield_match = next(
-        (i for i, line in enumerate(explanation_section.split("\n"))
-         if line.startswith("- **股息率**")),
-        None,
-    )
-    assert yield_match is not None, "应有「股息率」bullet 行"
-    yield_line = explanation_section.split("\n")[yield_match]
-    assert "stock_daily_price" in yield_line, (
-        f"股息率口径应引用 stock_daily_price 表;实际行:{yield_line!r}"
-    )
-    assert "收盘价" in yield_line
-    assert "前复权" in yield_line or "复权" in yield_line
 
 
-def test_build_dividend_markdown_interest_debt_definition_lists_components():
-    """「有息负债」口径说明应枚举主要组成:短期借款、长期借款、应付债券
-    、一年内到期的非流动负债、租赁负债。
-    """
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None,
-        table=None,
-        company_name="X",
-        stock_code="000001",
-        report_year=2024,
-    )
-    explanation_idx = md.index("### 指标解释")
-    end_idx = md.index("\n---\n", explanation_idx)
-    explanation_section = md[explanation_idx:end_idx]
-    # 找到「有息负债」非「有息负债占比」那行(以粗体 ** 标识)
-    interest_debt_match = next(
-        (i for i, line in enumerate(explanation_section.split("\n"))
-         if line.startswith("- **有息负债**(亿元)")),
-        None,
-    )
-    assert interest_debt_match is not None, "应有「有息负债」bullet"
-    interest_debt_line = explanation_section.split("\n")[interest_debt_match]
-    for component in [
-        "短期借款", "长期借款", "应付债券",
-        "一年内到期非流动负债", "租赁负债",
-    ]:
-        assert component in interest_debt_line, (
-            f"「有息负债」口径应枚举「{component}」;实际行:{interest_debt_line!r}"
-        )
 
 
-def test_build_dividend_markdown_section_two_structure_after_changes():
-    """整合:trend_years=5 + 完整 result → 二、关键指标段结构应该是:
-        1. 6 行指标表(无 财务健康度)
-        2. > 数据范围 备注
-        3. ### 指标解释 段(6 个 bullet)
-        4. ---
-    """
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None,
-        table=None,
-        company_name="综合",
-        stock_code="000002",
-        report_year=2024,
-        trend_years=5,
-    )
-    section_two_start = md.index("## 二、关键指标")
-    section_three_start = md.index("## 三、")
-    section_two = md[section_two_start:section_three_start]
-
-    # 1. 表头
-    assert "| 指标 | 数值 |" in section_two
-    assert "|------|------|" in section_two
-    # 2. 6 行指标
-    rows = [
-        "股息率(%)", "分红率(%)", "连续分红年限(年)",
-        "自由现金流对分红覆盖率(倍)",
-        "有息负债(亿元)", "有息负债占比(%)",
-    ]
-    for r in rows:
-        assert r in section_two, f"二、关键指标表应含「{r}」行"
-    # 3. 顺序:数据范围 备注 在表后、指标解释 前
-    pos_table_data_note = section_two.index("数据范围")
-    pos_metric_explanation = section_two.index("### 指标解释")
-    assert pos_table_data_note < pos_metric_explanation, (
-        "数据范围备注应在指标解释段之前"
-    )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2059,80 +1554,12 @@ def test_build_dividend_markdown_section_two_structure_after_changes():
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def test_build_dividend_markdown_target_returns_section_absent_by_default():
-    """target_returns_table 不传 → 报告里不应有该 section(向后兼容)。"""
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None, table=None,
-        company_name="X", stock_code="000001", report_year=2024,
-    )
-    assert "目标股息率" not in md and "反推" not in md, (
-        "target_returns_table 不传时不应出现反推表 section"
-    )
 
 
-def test_build_dividend_markdown_target_returns_section_when_provided():
-    """target_returns_table 非空 → 报告末尾加「目标股息率 → 市值反推」表。
-
-    三列:股息率 / 对应市值 / 对应价格
-    """
-    target_rows = [
-        {"dividend_yield_pct": 3.0, "implied_market_cap_yi": 17.01, "implied_price": 30.00},
-        {"dividend_yield_pct": 5.0, "implied_market_cap_yi": 10.21, "implied_price": 18.00},
-    ]
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None, table=None,
-        company_name="测试", stock_code="000001", report_year=2024,
-        target_returns_table=target_rows,
-    )
-    # 段标题
-    assert "目标股息率" in md, "应有「目标股息率」段"
-    # 三列表头(列名含单位,避免误读)
-    assert "| 股息率 | 对应市值(亿元) | 对应价格(元/股) |" in md, (
-        "三列表头应为「股息率 | 对应市值(亿元) | 对应价格(元/股)」"
-    )
-    # 数据行
-    assert "| 3.00 |" in md
-    assert "| 5.00 |" in md
-    assert "17.01" in md
-    assert "10.21" in md
-    assert "30.00" in md
-    assert "18.00" in md
 
 
-def test_build_dividend_markdown_target_returns_section_renders_unit():
-    """市值单位(亿元)应在列名里显式标,避免被误读为「元」或「万元」。"""
-    target_rows = [
-        {"dividend_yield_pct": 3.0, "implied_market_cap_yi": 17.01, "implied_price": 30.00},
-        {"dividend_yield_pct": 5.0, "implied_market_cap_yi": 10.21, "implied_price": 18.00},
-    ]
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None, table=None,
-        company_name="测试", stock_code="000001", report_year=2024,
-        target_returns_table=target_rows,
-    )
-    # 列名要标注市值单位
-    assert "市值(亿元)" in md or "市值（亿元）" in md, (
-        "市值列应标注单位(亿元),避免与股价元混淆"
-    )
 
 
-def test_build_dividend_markdown_target_returns_section_position():
-    """目标股息率反推表应在报告末尾(风险因素六、之后)。"""
-    target_rows = [
-        {"dividend_yield_pct": 3.0, "implied_market_cap_yi": 17.01, "implied_price": 30.00},
-    ]
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None, table=None,
-        company_name="测试", stock_code="000001", report_year=2024,
-        target_returns_table=target_rows,
-    )
-    pos_risk = md.index("## 六、风险因素")
-    pos_target = md.index("目标股息率")
-    assert pos_target > pos_risk, "目标股息率表应在「六、风险因素」之后(在报告末尾)"
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2151,7 +1578,7 @@ def test_compute_target_returns_table_uses_db_fields_only():
     验证:600285 2024 反推出的 3% / 5% 市值,与已知公式 (per_share * 100/y) × total_shares
     对得上。
     """
-    from src.skills.dividend.tools import compute_target_returns_table
+    from src.skills.dividend.dividend_tools import compute_target_returns_table
 
     res = compute_target_returns_table(
         stock_code="600285", report_year=2024, period="FY",
@@ -2189,7 +1616,7 @@ def test_compute_target_returns_table_missing_fields_report():
     模拟 share_structure 缺失的场景(难以简单模拟,改测 per_share_dividend
     缺失:600285 2100 年还没数据)。
     """
-    from src.skills.dividend.tools import compute_target_returns_table
+    from src.skills.dividend.dividend_tools import compute_target_returns_table
 
     res = compute_target_returns_table(
         stock_code="600285", report_year=2100, period="FY",
@@ -2208,7 +1635,7 @@ def test_compute_target_returns_table_missing_fields_report():
 
 def test_compute_target_returns_table_default_targets():
     """默认 target_yields 是 [3.0, 5.0]。"""
-    from src.skills.dividend.tools import compute_target_returns_table
+    from src.skills.dividend.dividend_tools import compute_target_returns_table
 
     res = compute_target_returns_table("600285", 2024, "FY")
     yields = sorted(r["dividend_yield_pct"] for r in res["rows"])
@@ -2217,7 +1644,7 @@ def test_compute_target_returns_table_default_targets():
 
 def test_compute_target_returns_table_skips_invalid_yield():
     """target_yields 中 y <= 0 跳过(避免除零)。"""
-    from src.skills.dividend.tools import compute_target_returns_table
+    from src.skills.dividend.dividend_tools import compute_target_returns_table
 
     res = compute_target_returns_table(
         "600285", 2024, "FY", target_yields=[3.0, 0, -1, 5.0],
@@ -2240,7 +1667,7 @@ def test_compute_target_returns_table_reports_price_source():
     退化到 stock_daily_price(纯日线)。两者都要给出实际取价日期,
     让读者知道「当前价格」到底是哪天的收盘价。
     """
-    from src.skills.dividend.tools import compute_target_returns_table
+    from src.skills.dividend.dividend_tools import compute_target_returns_table
 
     res = compute_target_returns_table("600285", 2024, "FY")
     # 600285 2024 两个来源都有数据,优先 stock_market_snapshot
@@ -2254,59 +1681,8 @@ def test_compute_target_returns_table_reports_price_source():
     )
 
 
-def test_build_dividend_markdown_shows_current_price_source():
-    """来源表名 + 取价日期写在表格下方的「计算口径」备注里,不放表格内。
-
-    表格只放数字(用户要求:不用在表格里写日期时间),
-    避免 markdown 表格因长文本而排版过宽。
-    """
-    target_rows = [
-        {"dividend_yield_pct": 3.0, "implied_market_cap_yi": 170.14, "implied_price": 30.00},
-        {"dividend_yield_pct": 5.0, "implied_market_cap_yi": 102.09, "implied_price": 18.00},
-    ]
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None, table=None,
-        company_name="测试", stock_code="000001", report_year=2024,
-        target_returns_table=target_rows,
-        target_returns_current_price=20.84,
-        target_returns_current_price_source="stock_daily_price",
-        target_returns_current_price_date="2026-10-21",
-    )
-    # 表格内「当前价格」行只有数字,不含来源/日期
-    assert "| **当前价格** | **—** | **20.84** |" in md, (
-        "「当前价格」表格行应只有数字"
-    )
-    assert "<br>" not in md.split("| **当前价格**")[1].split("\n")[0], (
-        "「当前价格」行内不应有 <br> 换行(来源信息应放备注)"
-    )
-    # 来源表名 + 日期出现在「计算口径」备注里
-    assert "stock_daily_price" in md, "备注里应写明来源表"
-    assert "2026-10-21" in md, "备注里应写明取价日期"
-    assert "当前价格取自" in md, "口径说明里应写明当前价格取自哪张表"
-    # 备注在表格之后
-    pos_table = md.index("| **当前价格** |")
-    pos_note = md.index("当前价格取自")
-    assert pos_note > pos_table, "来源备注应在表格下方"
 
 
-def test_build_dividend_markdown_price_source_optional():
-    """不传 source/date 时不崩,只是不显示来源标注(向后兼容)。"""
-    target_rows = [
-        {"dividend_yield_pct": 3.0, "implied_market_cap_yi": 170.14, "implied_price": 30.00},
-    ]
-    md = build_dividend_markdown(
-        _FULL_RESULT,
-        chart_path=None, table=None,
-        company_name="测试", stock_code="000001", report_year=2024,
-        target_returns_table=target_rows,
-        target_returns_current_price=20.84,
-        # 不传 source / date
-    )
-    assert "当前价格" in md
-    assert "20.84" in md
-    # 不应崩,也不该有空的 source 占位
-    assert "None" not in md.split("目标股息率")[1][:500]
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2314,53 +1690,8 @@ def test_build_dividend_markdown_price_source_optional():
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def test_build_dividend_markdown_shows_valuation_percentile():
-    """估值段应显示 PE / PB 的历史分位与区间。"""
-    result = dict(
-        _FULL_RESULT,
-        valuation={
-            "pe_ratio": 14.92,
-            "pb_ratio": 3.60,
-            "pe_percentile": 28.0,
-            "pb_percentile": 53.9,
-            "pe_range": (13.55, 16.88),
-            "pb_range": (3.01, 4.12),
-            "valuation_samples": 243,
-        },
-    )
-    md = build_dividend_markdown(
-        result, chart_path=None, table=None,
-        company_name="测试", stock_code="000001", report_year=2024,
-    )
-    val_section = md[md.index("估值"):]
-    # PE / PB 分位
-    assert "28.0" in val_section, "应显示 PE 分位"
-    assert "53.9" in val_section, "应显示 PB 分位"
-    # 区间
-    assert "13.55" in val_section and "16.88" in val_section, "应显示 PE 历史区间"
-    # 样本天数
-    assert "243" in val_section, "应显示样本天数(分位可信度)"
-    # 应有分位说明
-    assert "分位" in val_section
 
 
-def test_build_dividend_markdown_valuation_percentile_optional():
-    """无分位数据时估值段只显示 PE / PB,不加分行(向后兼容)。"""
-    result = dict(
-        _FULL_RESULT,
-        valuation={"pe_ratio": 14.92, "pb_ratio": 3.60},
-    )
-    md = build_dividend_markdown(
-        result, chart_path=None, table=None,
-        company_name="测试", stock_code="000001", report_year=2024,
-    )
-    val_section = md[md.index("估值"):]
-    assert "市盈率(倍) | 14.92" in val_section
-    assert "市净率(倍) | 3.60" in val_section
-    # 不应有分位行
-    assert "分位" not in val_section.split("---")[0], (
-        "无分位数据时不应渲染分位行"
-    )
 
 
 # ──────────────────────────────────────────────────────────────────────────────

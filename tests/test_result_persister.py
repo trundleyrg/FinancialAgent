@@ -40,43 +40,94 @@ def sample_trace_entries():
 
 @pytest.fixture
 def dividend_md(tmp_path):
-    """制造一份标准的 dividend markdown,return 路径。"""
+    """制造一份标准的 dividend markdown(新结构:持续性 / 稳定性 / 优劣),return 路径。"""
     md = """# 红利股分析报告 - 测试公司 (999999) 2024年报
 
-## 一、关键指标趋势
-
-![测试公司 红利股关键指标趋势](charts/dividend_trend_2024.png)
-
-| period | 营业收入(亿元) | 归母净利润(亿元) | 分红总金额(亿元) | 拆股情况 | 分红率(%) |
-|------|------|------|------|------|------|
-| 2022 | 50.00 | 8.00 | 4.50 | 无 | 56.25 |
-| 2023 | 55.00 | 10.00 | 7.20 | 无 | 72.00 |
-| 2024 | 60.00 | 12.00 | 9.60 | 无 | 80.00 |
-
-> **口径说明**:分红率(%) = 现金分红总额 / 归母净利润 × 100。
+> 生成时间: 2026-12-07 10:00:00
+> 报告期: 2024年 FY
+> 分析窗口: 2022-2024(共 3 年)
 
 ---
 
-## 二、关键指标
+## 一、分红持续性
+
+![测试公司 红利股关键指标趋势](charts/dividend_trend_2024.png)
+
+### 汇总
 
 | 指标 | 数值 |
 |------|------|
-| 股息率(%) | 4.50 |
-| 分红率(%) | 80.00 |
 | 连续分红年限(年) | 8 |
-| 自由现金流对分红覆盖率(倍) | 1.80 |
-| 财务健康度评分(0-100) | 82 |
+| 窗口内分红年数 | 3 |
+| 断档年份 | 无 |
+| 每股分红 CAGR(%) | 20.00 |
+| 分红率均值(%) | 69.42 |
+| 分红率 >100% 的年份 | 无 |
+| 自由现金流覆盖倍数 最小值 | 1.80 |
 
-## 六、风险因素
+### 逐年数据
+
+| 年份 | 每股分红(元) | 分红总额(亿元) | 分红率(%) | 经营现金流覆盖(倍) | 自由现金流覆盖(倍) | 货币资金/分红(倍) | 筹资净额/分红(倍) | 拆股情况 |
+|------|------|------|------|------|------|------|------|------|
+| 2022 | 0.45 | 4.50 | 56.25 | 2.00 | 1.80 | 5.00 | -0.50 | 无 |
+| 2023 | 0.72 | 7.20 | 72.00 | 1.90 | 1.85 | 4.00 | -0.40 | 无 |
+| 2024 | 0.96 | 9.60 | 80.00 | 2.10 | 1.90 | 3.50 | -0.30 | 无 |
+
+> **口径说明**:分红总额优先取公告披露值。
+
+---
+
+## 二、经营稳定性
+
+### 汇总
+
+| 指标 | 数值 |
+|------|------|
+| 营收 CAGR(%) | 9.54 |
+| 归母净利亏损年份 | 无 |
+| 净现比均值(倍) | 1.25 |
+| 资产负债率 最高(%) | 38.00 |
+
+### 盈利能力
+
+| 年份 | 营业收入(亿元) | 归母净利润(亿元) | 营收YoY(%) | 净利YoY(%) | 毛利率(%) | 净利率(%) | ROE(%) |
+|------|------|------|------|------|------|------|------|
+| 2024 | 60.00 | 12.00 | 9.09 | 20.00 | 40.00 | 20.00 | 15.00 |
+
+---
+
+## 三、优势
+
+- **经营现金流常年覆盖分红**
+  - 依据:自由现金流覆盖倍数 2022-2024 年均 ≥ 1.8 倍
+- 每股分红逐年上升
+
+## 四、劣势
+
+- **分红率逐年抬升**
+  - 依据:分红率 2022 年 56.25% → 2024 年 80.00%
+
+---
+
+## 五、风险与关注点
 
 - 2024 年分红率达 80%,需关注盈利下降时的可持续性
 - 高分红可能影响资本支出节奏
 
-## 七、投资评级与理由
+---
 
-**投资评级: BUY**
+## 附录 A、估值与股息率
 
-公司连续 8 年分红,2024 分红率 80% 处于健康水平...
+| 指标 | 数值 |
+|------|------|
+| 股息率(%) | 4.50 |
+| 市盈率(倍) | 15.20 |
+
+---
+
+## 附录 B、口径说明与数据范围
+
+- **分红率(%)** = 分红总额 ÷ 归母净利润 × 100。
 """
     md_file = tmp_path / "分析报告_分红_测试公司_999999_2024.md"
     md_file.write_text(md, encoding="utf-8")
@@ -104,44 +155,63 @@ def test_load_dividend_data_picks_latest_md(tmp_path, monkeypatch):
     assert data["source_md_name"].endswith("_2024.md")
 
 
-def test_load_dividend_data_extracts_trend_table(tmp_path, monkeypatch, dividend_md):
-    """从分红报告 markdown 提取出 5 列趋势表(营业收入/净利/分红总额/拆股/分红率)。"""
+def test_load_dividend_data_extracts_dividend_summary(tmp_path, monkeypatch, dividend_md):
+    """从「一、分红持续性 → 汇总 / 逐年数据」提取汇总 dict + 逐年表。"""
     monkeypatch.chdir(dividend_md)
     data = load_dividend_data(dividend_md)
 
     assert data is not None
-    assert "trend_table_md" in data
-    assert "营业收入(亿元)" in data["trend_table_md"]
-    assert "分红率(%)" in data["trend_table_md"]
-    assert "2022" in data["trend_table_md"]
-    assert "2024" in data["trend_table_md"]
+    s = data["dividend_summary"]
+    assert s["连续分红年限(年)"] == "8"
+    assert s["分红率均值(%)"] == "69.42"
+    assert s["断档年份"] == "无"
+    # 逐年表
+    by_year = data["dividend_by_year_md"]
+    assert "每股分红(元)" in by_year
+    assert "分红率(%)" in by_year
+    assert "2022" in by_year
+    assert "2024" in by_year
 
 
-def test_load_dividend_data_extracts_key_indicators(tmp_path, monkeypatch, dividend_md):
-    """从「二、关键指标」段提取 key indicators dict。"""
+def test_load_dividend_data_extracts_operating_summary(tmp_path, monkeypatch, dividend_md):
+    """从「二、经营稳定性 → 汇总」提取 dict。"""
     monkeypatch.chdir(dividend_md)
     data = load_dividend_data(dividend_md)
 
-    assert "key_indicators" in data
-    ind = data["key_indicators"]
-    assert ind["股息率(%)"] == "4.50"
-    assert ind["分红率(%)"] == "80.00"
-    assert ind["连续分红年限(年)"] == "8"
-    assert ind["自由现金流对分红覆盖率(倍)"] == "1.80"
-    assert ind["财务健康度评分(0-100)"] == "82"
+    ops = data["operating_summary"]
+    assert ops["营收 CAGR(%)"] == "9.54"
+    assert ops["归母净利亏损年份"] == "无"
+    assert ops["净现比均值(倍)"] == "1.25"
 
 
-def test_load_dividend_data_extracts_risks_and_rating(tmp_path, monkeypatch, dividend_md):
-    """从「六、风险因素」和「七、投资评级与理由」段提取。"""
+def test_load_dividend_data_extracts_points_without_rating(tmp_path, monkeypatch, dividend_md):
+    """从「三、优势 / 四、劣势 / 五、风险与关注点」提取;不再有评级字段。"""
     monkeypatch.chdir(dividend_md)
     data = load_dividend_data(dividend_md)
 
-    assert "risk_factors" in data
-    assert len(data["risk_factors"]) >= 1
-    assert any("80%" in r or "分红" in r for r in data["risk_factors"])
+    # 「依据」行并入上一条结论
+    assert data["strengths"] == [
+        "经营现金流常年覆盖分红(依据:自由现金流覆盖倍数 2022-2024 年均 ≥ 1.8 倍)",
+        "每股分红逐年上升",
+    ]
+    assert data["weaknesses"] == [
+        "分红率逐年抬升(依据:分红率 2022 年 56.25% → 2024 年 80.00%)",
+    ]
+    assert any("80%" in w for w in data["watch_items"])
+    # dividend skill 不做评分 / 评级
+    assert "investment_rating" not in data
+    assert "risk_factors" not in data
 
-    assert "investment_rating" in data
-    assert data["investment_rating"] == "BUY"
+
+def test_load_dividend_data_drops_placeholder_bullets(tmp_path, monkeypatch):
+    """占位项「- 暂无」不应被当成一条优势 / 劣势。"""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "分析报告_分红_X_999999_2024.md").write_text(
+        "## 三、优势\n\n- 暂无\n\n## 四、劣势\n\n- 暂无\n", encoding="utf-8",
+    )
+    data = load_dividend_data(tmp_path)
+    assert data["strengths"] == []
+    assert data["weaknesses"] == []
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -152,27 +222,33 @@ def test_build_markdown_report_embeds_dividend_section_when_available(
     tmp_path, monkeypatch, sample_trace_entries, dividend_md,
 ):
     """memory_dir 有 dividend md 时,主报告应在「基本面分析」和「综合投资建议」之间
-    新增「红利股分析」section,包含趋势表 + 关键指标 + 评级 + 风险因素。
+    新增「红利股分析」section:持续性 + 稳定性 + 优势 / 劣势 / 关注点(无评级)。
     """
     monkeypatch.chdir(dividend_md)
     results = extract_analysis_results(sample_trace_entries)
     md = build_markdown_report(results, memory_dir=dividend_md)
 
-    # 1. dividend section 存在
-    assert "## 四、红利股分析" in md, (
-        "主报告应新增「红利股分析」section"
-    )
+    # 1. dividend section 存在,子节齐全
+    assert "## 四、红利股分析" in md, "主报告应新增「红利股分析」section"
+    for sub in (
+        "### 4.1 分红持续性", "### 4.2 经营稳定性",
+        "### 4.3 优势", "### 4.4 劣势", "### 4.5 风险与关注点",
+    ):
+        assert sub in md, f"红利股 section 应含「{sub}」"
 
-    # 2. trend table 内容嵌入
-    assert "营业收入(亿元)" in md
-    assert "分红率(%)" in md
-    assert "2022" in md
+    # 2. 事实指标嵌入
+    assert "69.42" in md          # 分红率均值
+    assert "9.54" in md           # 营收 CAGR
+    assert "每股分红(元)" in md   # 逐年表
 
-    # 3. 关键指标
-    assert "80.00" in md or "80.0" in md  # 分红率
-    assert "BUY" in md  # investment_rating(可能与 fundamental 的 BUY 重复,但至少存在)
+    # 3. 优劣条目嵌入
+    assert "经营现金流常年覆盖分红" in md
+    assert "分红率逐年抬升" in md
 
-    # 4. 位置正确:dividend section 在基本面分析之后、综合投资建议之前
+    # 4. 不含分红评级(评级只在「综合投资建议」里由 summary 给出)
+    assert "分红评级" not in md
+
+    # 5. 位置正确:dividend section 在基本面分析之后、综合投资建议之前
     fundamental_pos = md.index("基本面分析")
     dividend_pos = md.index("红利股分析")
     summary_pos = md.index("综合投资建议")

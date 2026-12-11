@@ -7,8 +7,8 @@ import pytest
 from langchain_core.runnables import RunnableLambda
 
 from src.db.db_connector import get_db
-from src.skills.dividend.skill import run as dividend_run
-from src.skills.dividend.tools import (
+from src.skills.dividend.dividend_skill import run as dividend_run
+from src.skills.dividend.dividend_tools import (
     compute_dividend_stability_years,
     extract_dividend_info,
 )
@@ -128,13 +128,14 @@ def test_dividend_skill_end_to_end_000423_2024():
     stub = RunnableLambda(
         lambda *a, **k: json.dumps(
             {
-                "dividend_yield": 3.5, "payout_ratio": 60.0,
-                "dividend_stability_years": 10, "cash_flow_coverage": 1.5,
+                "strengths": [{"point": "连续分红", "evidence": "连续分红年限 10 年"}],
+                "weaknesses": [],
+                "watch_items": ["关注分红率"],
+                "summary": "stub",
+                # 下面这些应被 skill 丢掉 / 覆盖(不做个股评分)
                 "financial_health_score": 75,
-                "profitability": {"gross_margin": 60, "net_margin": 18, "roe": 12},
-                "solvency": {"debt_to_asset": 35},
-                "valuation": {"pe_ratio": 25, "pb_ratio": 2.5},
-                "risk_factors": [], "investment_rating": "HOLD",
+                "investment_rating": "HOLD",
+                "risk_factors": ["旧字段"],
                 "reasoning": "stub",
             },
             ensure_ascii=False,
@@ -150,12 +151,19 @@ def test_dividend_skill_end_to_end_000423_2024():
     assert delta.get("dividend_analysis") is not None
     assert delta.get("error_msg") is None
     result = delta["dividend_analysis"]
-    assert result["investment_rating"] == "HOLD"
-    # 所有 SKILL.md 要求的字段都存在
+    # 不做个股评分:评分 / 评级字段一律不出现
+    for banned in ("investment_rating", "financial_health_score", "risk_factors"):
+        assert banned not in result, f"{banned} 不应出现在结果里"
+    # 优势 / 劣势 / 关注点 / 概述(SKILL.md 输出契约)
+    assert result["strengths"] == [
+        {"point": "连续分红", "evidence": "连续分红年限 10 年"},
+    ]
+    assert result["weaknesses"] == []
+    assert result["watch_items"] == ["关注分红率"]
+    assert result["summary"] == "stub"
+    # code 算的事实数字在结果里
     for field in [
         "dividend_yield", "payout_ratio", "dividend_stability_years",
-        "cash_flow_coverage", "financial_health_score",
-        "profitability", "solvency", "valuation",
-        "risk_factors", "investment_rating", "reasoning",
+        "cash_flow_coverage", "valuation", "metrics",
     ]:
         assert field in result, f"missing {field}"

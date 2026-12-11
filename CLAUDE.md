@@ -50,11 +50,17 @@ mypy src/
    - `propagation.py`: `Propagator` 类用于状态初始化
    - `result_persister.py`: 分析结果持久化 - 从 jsonl 提取结果并生成 Markdown 报告
 
-2. **Agents** (`src/agents/analysis/`) - 独立分析代理
-   - `cyclical_stock_agent.py`: `create_cyclical_analysis(llm)` - 周期股分析
-   - `dividend_stock_agent.py`: `create_dividend_analysis(llm)` - 红利股分析
-   - `fundamental_agent.py`: `create_fundamental_analysis(llm)` - 基本面分析
-   - `summary_agent.py`: `create_summary_agent(llm)` - 投资建议汇总
+2. **Skills** (`src/skills/<name>/`) - 独立分析 skill，每个目录含 `SKILL.md` + 代码
+   - **命名约定**：包内所有文件名都带 skill 名前缀（`dividend_skill.py` / `dividend_tools.py` /
+     `dividend_report.py` / `dividend_sustainability.py`），避免不同 skill 出现同名
+     `skill.py` / `tools.py`，读代码时一眼看出归属
+   - `cyclical/`：周期股分析 - `cyclical_skill.py`
+   - `dividend/`：红利股分析 - `dividend_skill.py`（编排）/ `dividend_tools.py`（工具）/
+     `dividend_sustainability.py`（分红持续性 + 经营稳定性指标，纯函数）/
+     `dividend_report.py`（markdown 报告生成）
+   - `fundamental/`：基本面分析 - `fundamental_skill.py`
+   - `summary/`：投资建议汇总 - `summary_skill.py`
+   - `_loader.py`: 扫描 `skills/<name>/<name>_skill.py` 构建 registry，校验 SKILL.md frontmatter
 
 3. **Tools** (`src/tools/`) - PDF 处理和数据下载
    - `pdf_page_engine.py`: `PdfPageEngine` - 共享 PDF 页级解析引擎（页级缓存、find_tables 物化、表头三层回退提取），各 PDF 解析器的统一底层

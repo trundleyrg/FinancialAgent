@@ -3,16 +3,18 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
 from src.graph.state import FinancialState
 from src.skills._loader import read_skill_description
-from src.skills.dividend.tools import (
-    build_dividend_markdown,
+from src.skills.dividend.dividend_report import build_dividend_report
+from src.skills.dividend.dividend_sustainability import compute_sustainability
+from src.skills.dividend.dividend_tools import (
     compute_dividend_stability_years,
     compute_debt_breakdown,
     compute_target_returns_table,
@@ -28,6 +30,16 @@ from src.skills.dividend.tools import (
     render_quarterly_revenue_chart,
     _is_financial_data_empty,
 )
+from src.tools.calculation_tools import (
+    calculate_liquidity,
+    calculate_profitability,
+    calculate_solvency,
+)
+from src.tools.db_tools import get_all_financial_data, get_multi_year_financial_data
+from src.tools.market_data_tool import get_stock_market_data
+from src.tools.skill_result_writer import save_skill_result
+from src.tools.valuation_fetcher import load_valuation_percentile
+from src.db.db_connector import get_db
 
 
 def _fetch_total_shares(
@@ -52,16 +64,7 @@ def _fetch_total_shares(
         except (TypeError, ValueError):
             return None
     return None
-from src.tools.calculation_tools import (
-    calculate_liquidity,
-    calculate_profitability,
-    calculate_solvency,
-)
-from src.tools.db_tools import get_all_financial_data, get_multi_year_financial_data
-from src.tools.market_data_tool import get_stock_market_data
-from src.tools.skill_result_writer import save_skill_result
-from src.tools.valuation_fetcher import load_valuation_percentile
-from src.db.db_connector import get_db
+
 
 logger = logging.getLogger("Skills.Dividend")
 
@@ -72,14 +75,42 @@ _USER_PROMPT = (
     "公司名称：{company_name}\n"
     "股票代码：{stock_code}\n"
     "报告期：{report_year}年 {report_period}\n"
-    "\n请基于以上信息与下方财务/分析指标，给出详细的红利股分析报告。"
+    "\n请基于以上信息与下方事实指标，写出优势、劣势与关注点。"
 )
+
+# LLM 输出里必须丢掉的评分 / 评级字段 —— 本 skill 不做个股分数评价。
+_RATING_KEYS = (
+    "investment_rating", "rating", "dividend_rating",
+    "financial_health_score", "health_score", "score",
+)
+
+
+def _normalize_llm_result(raw: Any) -> Dict[str, Any]:
+    """清洗 LLM 输出:补齐 list 字段、丢掉评分字段。
+
+    - ``strengths`` / ``weaknesses`` / ``watch_items`` 必须是 list(非 list → [])。
+    - 任何评分 / 评级字段(``investment_rating`` / ``financial_health_score`` 等)
+      一律删除 —— 下游(报告、DB、summary skill)不会看到分数。
+    - ``risk_factors`` 归一到 ``watch_items``。
+    """
+    if not isinstance(raw, dict):
+        raw = {}
+    out: Dict[str, Any] = {
+        k: v for k, v in raw.items() if k not in _RATING_KEYS
+    }
+    for key in ("strengths", "weaknesses"):
+        if not isinstance(out.get(key), list):
+            out[key] = []
+    watch = out.get("watch_items", out.get("risk_factors"))
+    out["watch_items"] = watch if isinstance(watch, list) else []
+    out.pop("risk_factors", None)
+    out["summary"] = str(out.get("summary") or "").strip()
+    return out
 
 # 多年度财务趋势窗口（向 LLM 提供的近 N 年关键指标时间序列）。
 # - 默认 5 年（与「连续分红年限」口径一致）。
 # - 可被环境变量 DIVIDEND_TREND_YEARS 覆盖，便于在 CI / smoke test 中换窗口。
 # - run() 形参 trend_years 优先级最高，传 None 时回落到此值。
-import os
 DEFAULT_TREND_YEARS = int(os.environ.get("DIVIDEND_TREND_YEARS", "5"))
 
 DESCRIPTION = read_skill_description(SKILL_DIR / "SKILL.md")
@@ -104,7 +135,7 @@ def _maybe_compute_target_returns(
         }
 
     仅在 per_share_dividend + total_shares 都齐时才返回 rows,
-    避免半残数据误导读者(``build_dividend_markdown`` 收到 None 就不渲染该 section)。
+    避免半残数据误导读者(``build_dividend_report`` 收到 None 就不渲染该 section)。
     """
     if not stock_code:
         return None
@@ -132,7 +163,7 @@ def _target_returns_kwargs(
     res: Optional[Dict[str, Any]],
     fallback_current_price: Optional[float],
 ) -> Dict[str, Any]:
-    """把 ``compute_target_returns_table`` 的输出摊成 ``build_dividend_markdown`` 的 kwargs。
+    """把 ``compute_target_returns_table`` 的输出摊成 ``build_dividend_report`` 的 kwargs。
 
     ``current_price`` 优先用 skill 自己从 ``market_data_tool`` 拿到的价
     (那条链路优先 stock_market_snapshot 估值快照,与 dividend_yield 同源);
@@ -221,7 +252,6 @@ def run(
 
         balance_sheet = financial_data.get("balance_sheet", {})
         income_statement = financial_data.get("income_statement", {})
-        cash_flow = financial_data.get("cash_flow", {})
 
         # 1b. 近 N 年财务时间序列（用于看趋势）；缺失年份键缺失，不抛错。
         # prompt 里只塞关键字段（营收/净利/经营现金流/分红现金支出/总资产），
@@ -262,6 +292,23 @@ def run(
                     "cash_for_dividend_and_interest":
                         cf.get("cash_for_dividend_and_interest"),
                     "total_assets": bs.get("total_assets"),
+                    # ── 以下为「持续性 / 稳定性」指标新增的取数字段 ──
+                    # 盈利能力:营业成本(毛利率)、营业利润 + 财务费用(利息保障倍数)
+                    "operating_costs": inc.get("operating_costs"),
+                    "operating_profit": inc.get("operating_profit"),
+                    "financial_expenses": inc.get("financial_expenses"),
+                    # 利息费用:financial_expenses 缺失时用它算利息保障倍数
+                    "interest_expense_detail": inc.get("interest_expense_detail"),
+                    # 现金流质量:资本开支(自由现金流)、筹资净额(借钱分红信号)
+                    "cash_for_fixed_assets": cf.get("cash_for_fixed_assets"),
+                    "net_cash_from_financing": cf.get("net_cash_from_financing"),
+                    # 偿债:归母权益(ROE 分母)、总负债、货币资金
+                    "total_equity_parent": (
+                        bs.get("total_equity_attributable_to_parent_company")
+                        or bs.get("total_owners_equity")
+                    ),
+                    "total_liabilities": bs.get("total_liabilities"),
+                    "monetary_funds": bs.get("monetary_funds"),
                 }
         except Exception as exc:
             logger.warning("多年财务数据拉取失败 (%s): %s", company_name, exc)
@@ -288,6 +335,31 @@ def run(
                 )
         except Exception as exc:
             logger.warning("多年负债结构计算失败: %s", exc)
+
+        # 1c. 多年分红事件 + 逐年总股本 → 「分红持续性 / 经营稳定性」事实指标。
+        # 这两个查询同时被后面的趋势图复用,这里只查一次。
+        events_by_year: Dict[str, list[dict[str, Any]]] = {}
+        shares_by_year: Dict[str, float] = {}
+        if stock_code and report_year:
+            try:
+                events_by_year = query_dividend_events_by_year(
+                    stock_code, report_year - (years_window - 1), report_year,
+                    report_period or "FY",
+                )
+                shares_by_year = fetch_total_shares_by_year(
+                    stock_code, report_year - (years_window - 1), report_year,
+                    report_period or "FY",
+                )
+            except Exception as exc:
+                logger.warning("多年分红事件/总股本查询失败: %s", exc)
+
+        try:
+            facts = compute_sustainability(
+                multi_year_summary, events_by_year, shares_by_year, debt_by_year,
+            )
+        except Exception as exc:
+            logger.warning("持续性/稳定性指标计算失败: %s", exc)
+            facts = {}
 
         # 2. 计算分析指标
         profitability = calculate_profitability(income_statement, balance_sheet)
@@ -386,18 +458,28 @@ def run(
             "multi_year_summary": multi_year_summary,
         }
 
-        # 5. 拼装 prompt（SKILL.md 指令 + 财务数据 + 分析指标 + 多年度趋势）
-        # 财务数据先 filter 到 dividend 真正消费的字段 (~22 个)，
-        # 避免送入全量 230 字段（MiniMax M3.1-Flash-Preview 会在大 prompt 下静默回空）。
+        # 5. 拼装 prompt（SKILL.md 指令 + 事实指标 + 当期财务数据 + 估值参考）
+        # - 事实指标 facts 已由 sustainability.compute_sustainability 算好,
+        #   LLM 只能引用,不允许自己算。
+        # - 财务数据先 filter 到 dividend 真正消费的字段 (~22 个),避免送入全量
+        #   230 字段;JSON 一律紧凑序列化(indent=2 会让 prompt 膨胀一倍,
+        #   MiniMax M3.1-Flash-Preview 在大 prompt 下会静默回空)。
         filtered_fd = filter_financial_data(financial_data)
+        valuation_ref = {
+            "dividend_yield": dividend_info.get("dividend_yield"),
+            "current_price": dividend_info.get("current_price"),
+            "pe_ratio": dividend_info.get("pe_ratio"),
+            "pb_ratio": dividend_info.get("pb_ratio"),
+            "market_cap": dividend_info.get("market_cap"),
+        }
         system_msg = (
             _INSTRUCTION
-            + "\n\n## 财务数据（" + str(report_year) + "）\n"
-            + json.dumps(filtered_fd, ensure_ascii=False, indent=2)
-            + "\n\n## 分析指标\n"
-            + json.dumps(analysis_metrics, ensure_ascii=False, indent=2)
-            + "\n\n## 多年度财务趋势（近 5 年，单位：人民币元）\n"
-            + json.dumps(multi_year_summary, ensure_ascii=False, indent=2)
+            + "\n\n## 事实指标(由代码计算,禁止自行重算)\n"
+            + json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+            + "\n\n## 当期财务数据（" + str(report_year) + "）\n"
+            + json.dumps(filtered_fd, ensure_ascii=False, separators=(",", ":"))
+            + "\n\n## 估值参考(仅供附录,不得用于优势/劣势判断)\n"
+            + json.dumps(valuation_ref, ensure_ascii=False, separators=(",", ":"))
         )
         user_msg = _USER_PROMPT.format(
             company_name=company_name,
@@ -410,38 +492,13 @@ def run(
         # 把 system_msg / user_msg 套一层 {var} 模板，避免 ChatPromptTemplate
         # 把 JSON 中的 {x: y} 当成占位符解析（f-string 嵌套字段报错）。
         # 兜底：llm is None 时（NO_LLM=1 / LLM 配置失败 / 网络故障）走 code-only 分支，
-        # 只用代码计算的指标装配结果，避免 ``| None`` 链构造抛 ``Runnable`` 错。
+        # 只产出事实指标，优势 / 劣势留空，避免 ``| None`` 链构造抛 ``Runnable`` 错。
         if llm is None:
-            result = {
-                "investment_rating": "HOLD",
-                "reasoning": (
-                    "code-only 模式(未调用 LLM)。基于财务数据 + 资本事件 + 负债结构,"
-                    "评级默认值。请人工复核或恢复 LLM 后重跑。"
+            raw_result: Any = {
+                "summary": (
+                    "code-only 模式(未调用 LLM):只产出事实指标,"
+                    "优势 / 劣势需人工复核或恢复 LLM 后重跑。"
                 ),
-                "dividend_yield": dividend_info.get("dividend_yield"),
-                "payout_ratio": dividend_info.get("payout_ratio"),
-                "dividend_stability_years": dividend_info.get("dividend_stability_years"),
-                "cash_flow_coverage": dividend_info.get("cash_flow_coverage"),
-                "interest_debt_ratio": dividend_info.get("interest_debt_ratio"),
-                "interest_bearing_debt": dividend_info.get("interest_bearing_debt"),
-                "financial_health_score": dividend_info.get("financial_health_score"),
-                "profitability": profitability,
-                "solvency": solvency,
-                # 估值:PE / PB / 总市值由 code 从 DB 快照算,不依赖 LLM。
-                # LLM 链路下这两个字段也会在下方被 result 的 LLM 输出覆盖。
-                "valuation": {
-                    "pe_ratio": dividend_info.get("pe_ratio"),
-                    "pb_ratio": dividend_info.get("pb_ratio"),
-                    "market_cap": dividend_info.get("market_cap"),
-                    "current_price": dividend_info.get("current_price"),
-                    # PE / PB 历史分位 — 回答「现在贵不贵」
-                    "pe_percentile": dividend_info.get("pe_percentile"),
-                    "pb_percentile": dividend_info.get("pb_percentile"),
-                    "pe_range": dividend_info.get("pe_range"),
-                    "pb_range": dividend_info.get("pb_range"),
-                    "valuation_samples": dividend_info.get("valuation_samples"),
-                },
-                "risk_factors": dividend_info.get("risk_factors", []),
             }
         else:
             chain = (
@@ -451,14 +508,14 @@ def run(
                 ])
                 | llm | JsonOutputParser()
             )
-            result = None
+            raw_result = None
             # 整链重试：MiniMax M3.1-Flash-Preview 偶发返回空 → JsonOutputParser
             # 抛 OutputParserException（"Invalid json output"）。链级重试可覆盖
             # LLM 层 4 次空响应仍未恢复的情况。
             import time as _time
             for _chain_attempt in range(3):
                 try:
-                    result = chain.invoke({"system": system_msg, "user": user_msg})
+                    raw_result = chain.invoke({"system": system_msg, "user": user_msg})
                     break
                 except Exception as chain_exc:
                     if "Invalid json output" in str(chain_exc) and _chain_attempt < 2:
@@ -466,18 +523,40 @@ def run(
                         continue
                     raise chain_exc
 
-        # 兜底：MiniMax 在缺估值数据时倾向回 null investment_rating，
-        # 此处补默认 HOLD 并在 reasoning 末尾加备注，便于 SQL 检索。
-        if not result.get("investment_rating"):
-            result["investment_rating"] = "HOLD"
-            result.setdefault("reasoning", "")
-            result["reasoning"] = (
-                result["reasoning"] + " [自动兜底：缺估值/股息率数据，默认 HOLD]"
-            ).strip()
+        # 清洗：补齐 strengths / weaknesses / watch_items，丢掉任何评分字段。
+        result = _normalize_llm_result(raw_result)
+
+        # code 算的事实数字覆盖 LLM 输出 —— LLM 不允许臆测股息率 / 估值 / 连续年限。
+        # 估值:PE / PB / 总市值 / 历史分位都来自 DB 快照,不依赖 LLM。
+        result["dividend_yield"] = dividend_info.get("dividend_yield")
+        result["payout_ratio"] = dividend_info.get("payout_ratio")
+        result["dividend_stability_years"] = dividend_info.get("dividend_stability_years")
+        result["cash_flow_coverage"] = dividend_info.get("cash_flow_coverage")
+        result["valuation"] = {
+            "pe_ratio": dividend_info.get("pe_ratio"),
+            "pb_ratio": dividend_info.get("pb_ratio"),
+            "market_cap": dividend_info.get("market_cap"),
+            "current_price": dividend_info.get("current_price"),
+            "pe_percentile": dividend_info.get("pe_percentile"),
+            "pb_percentile": dividend_info.get("pb_percentile"),
+            "pe_range": dividend_info.get("pe_range"),
+            "pb_range": dividend_info.get("pb_range"),
+            "valuation_samples": dividend_info.get("valuation_samples"),
+        }
+        # 当期(code 算)指标快照:供下游 / SQL 检索,不进报告正文。
+        result["metrics"] = {
+            "interest_debt_ratio": dividend_info.get("interest_debt_ratio"),
+            "interest_bearing_debt": dividend_info.get("interest_bearing_debt"),
+            "profitability": profitability,
+            "solvency": solvency,
+        }
 
         logger.info(
-            "红利股分析完成: %s, 评级: %s",
-            company_name, result.get("investment_rating", "UNKNOWN"),
+            "红利股分析完成: %s, 优势 %d 条 / 劣势 %d 条 / 关注点 %d 条",
+            company_name,
+            len(result["strengths"]),
+            len(result["weaknesses"]),
+            len(result["watch_items"]),
         )
 
         # 持久化趋势图 + 表格(失败仅 log warning,不影响 skill 整体)
@@ -492,17 +571,8 @@ def run(
                 png_path = chart_dir / f"dividend_trend_{report_year}.png"
                 csv_path = png_path.with_suffix(".csv")
 
-                # 多年度 events(每年申报分红事件 + 当年总股本),用于按年算
-                # 申报分红总额——分子纯净,不含现金流量表里的偿付利息。
-                start_year = report_year - (years_window - 1)
-                period_str = report_period or "FY"
-                events_by_year = query_dividend_events_by_year(
-                    stock_code, start_year, report_year, period_str,
-                )
-                shares_by_year = fetch_total_shares_by_year(
-                    stock_code, start_year, report_year, period_str,
-                )
-
+                # events_by_year / shares_by_year 已在第 1c 步查过,这里直接复用
+                # (按年算申报分红总额——分子纯净,不含现金流量表里的偿付利息)。
                 _, trend_table = render_dividend_trend_chart(
                     multi_year_summary, png_path,
                     title=f"{company_name} - 分红股关键指标趋势",
@@ -628,19 +698,12 @@ def run(
                         Path(chart_path).relative_to(memory_dir)
                         .as_posix()
                     )
-                # 负债结构图与表的相对路径(memory/charts/...)
+                # 负债结构图的相对路径(memory/charts/...)
                 debt_chart_rel: str | None = None
                 if debt_chart_path:
                     debt_chart_rel = (
                         Path(debt_chart_path).relative_to(memory_dir)
                         .as_posix()
-                    )
-                # 读回 CSV 作为 markdown 嵌入表
-                debt_df_for_md = None
-                if debt_table_path:
-                    import pandas as _pd_debt
-                    debt_df_for_md = _pd_debt.read_csv(
-                        debt_table_path, index_col="年份"
                     )
                 # 季报营收图的相对路径(memory/charts/...)
                 quarterly_chart_rel: str | None = None
@@ -650,37 +713,28 @@ def run(
                         .as_posix()
                     )
 
-                md_content = build_dividend_markdown(
+                md_content = build_dividend_report(
                     result,
+                    # 事实指标(持续性 / 稳定性)—— 报告正文的所有数字都来自这里
+                    facts=facts,
                     chart_path=chart_rel,
-                    table=trend_table,
                     company_name=company_name,
                     stock_code=stock_code,
                     report_year=report_year,
                     report_period=report_period,
-                    # 报告期窗口长度,用于在 markdown 备注里告诉读者
-                    # 「连续分红年限」等长期口径的统计可能因窗口短而被低估。
+                    # 报告期窗口长度,facts.window 缺失时用于「数据范围」备注。
                     trend_years=years_window,
-                    # skill 自己算的 payout_ratio(events 口径)覆盖 LLM 输出,
-                    # 避免 LLM 估算与 trend chart 同年点不一致。
-                    payout_ratio_override=dividend_info.get("payout_ratio"),
-                    # 同上:dividend_yield(per_share / current_price)由 code 算,
-                    # 避免 LLM 在缺股价时臆测(常见,因为 akshare get_stock_pe_pb_history
-                    # 网络不稳,current_price 经常 None)。
+                    # 股息率由 code 算(per_share / current_price),
+                    # 避免 LLM 在缺股价时臆测(akshare 网络不稳时 current_price 常为 None)。
                     dividend_yield_override=dividend_info.get("dividend_yield"),
-                    # 有息负债占比(多年负债结构,code 算) — 趋势表 + 关键指标二用
-                    interest_debt_ratio_override=latest_interest_ratio,
-                    interest_bearing_debt_override=latest_interest_debt,
-                    # 独立的负债结构 section(图 + 表,与分红率表格分开展示)
+                    # 负债结构图(有息 vs 无息堆叠柱),放在「二、经营稳定性 → 偿债能力」
                     debt_chart_path=debt_chart_rel,
-                    debt_table=debt_df_for_md,
-                    # 近两年季报收入变化(子节,放在趋势表之下)
+                    # 近两年季报收入变化(子节,放在经营稳定性之下)
                     quarterly_chart_path=quarterly_chart_rel,
                     quarterly_table=quarterly_table,
                     quarterly_section_title=quarterly_section_title,
-                    # 七、目标股息率反推市值(用户提交历史代码变更阶段新增)
-                    # 用 compute_target_returns_table 查 DB 实算,缺关键字段时
-                    # 整表跳过(在 build_dividend_markdown 内做 None-check)。
+                    # 附录 A:目标股息率反推市值。用 compute_target_returns_table
+                    # 查 DB 实算,缺关键字段时整表跳过(收到 None 就不渲染)。
                     **_target_returns_kwargs(
                         _maybe_compute_target_returns(
                             stock_code, report_year, report_period,
@@ -705,9 +759,14 @@ def run(
                 "financial_data": financial_data,
                 "analysis_metrics": analysis_metrics,
                 "multi_year_raw": multi_year_raw,
+                # 事实指标(LLM 的唯一数据来源),便于事后复核每条优劣的依据
+                "facts": facts,
                 "chart_path": chart_path,
                 "table_path": table_path,
                 "table_dict": table_dict,
+                "debt_chart_path": debt_chart_path,
+                "debt_table_path": debt_table_path,
+                "quarterly_chart_path": quarterly_chart_path,
                 "markdown_path": markdown_path,
             },
         )

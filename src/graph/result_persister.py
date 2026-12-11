@@ -50,21 +50,98 @@ def extract_analysis_results(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
     return results
 
 
+def _extract_section(text: str, heading: str) -> str:
+    """取 `## <heading>` 到下一个 `## ` 之间的正文;没有该段返回 ""。"""
+    m = re.search(
+        rf"^## {re.escape(heading)}\s*\n(.*?)(?=^## |\Z)",
+        text, re.DOTALL | re.MULTILINE,
+    )
+    return m.group(1) if m else ""
+
+
+def _extract_subsection(section: str, heading: str) -> str:
+    """取 `### <heading>` 到下一个 `### ` / `## ` 之间的正文;没有返回 ""。"""
+    m = re.search(
+        rf"^### {re.escape(heading)}\s*\n(.*?)(?=^### |^## |\Z)",
+        section, re.DOTALL | re.MULTILINE,
+    )
+    return m.group(1) if m else ""
+
+
+def _extract_first_table(section: str) -> str:
+    """取 section 里第一块连续 `|` 开头的行(markdown 表格),没有返回 ""。"""
+    table_lines: list[str] = []
+    for line in section.splitlines():
+        if line.startswith("|"):
+            table_lines.append(line)
+        elif table_lines:
+            break
+    return "\n".join(table_lines)
+
+
+def _parse_kv_table(table_md: str) -> Dict[str, str]:
+    """「| 指标 | 数值 |」两列表 → dict;跳过表头与分隔行。"""
+    out: Dict[str, str] = {}
+    for name, value in re.findall(r"\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", table_md):
+        n, v = name.strip(), value.strip()
+        if not n or not v or "---" in n or "---" in v:
+            continue
+        if n in ("指标", "数值"):
+            continue
+        out[n] = v
+    return out
+
+
+def _parse_bullets(section: str) -> List[str]:
+    """`- xxx` / `- **xxx**` + 缩进的 `  - 依据:yyy` → 文本列表。
+
+    「依据」行并入上一条(渲染成 `结论(依据:...)`),与 dividend 报告的
+    优势 / 劣势格式对应。占位项「暂无」会被丢掉。
+    """
+    items: List[str] = []
+    for raw in section.splitlines():
+        line = raw.strip()
+        if not line.startswith("- "):
+            continue
+        body = line[2:].strip().strip("*").strip()
+        if body == "暂无":
+            continue
+        if raw.startswith("  - ") and items and body.startswith("依据:"):
+            items[-1] = f"{items[-1]}({body})"
+        else:
+            items.append(body)
+    return items
+
+
+def _kv_rows(d: Dict[str, str]) -> str:
+    """指标 dict → markdown 表格数据行(表头由调用方补);空 dict 给 N/A 占位。"""
+    if not d:
+        return "| 数值 | N/A |"
+    return "\n".join(f"| {k} | {v} |" for k, v in d.items())
+
+
+def _bullet_list(items: List[str]) -> str:
+    """字符串列表 → markdown bullets;空列表给「- 暂无」。"""
+    return "\n".join(f"- {i}" for i in items) if items else "- 暂无"
+
+
 def load_dividend_data(memory_dir: str | Path) -> Optional[Dict[str, Any]]:
-    """从 memory_dir 里读最新的 `分析报告_分红_*.md`,提取趋势表 + 关键指标。
+    """从 memory_dir 里读最新的 `分析报告_分红_*.md`,提取事实指标 + 优劣判断。
 
     返回 dict:
         {
             "source_md_name": str,
-            "trend_table_md": str,    # 完整 markdown 表格(含表头+分隔行+数据行)
-            "key_indicators": dict,   # {"股息率(%)": "4.50", ...}
-            "risk_factors": list[str],
-            "investment_rating": str, # "BUY" / "HOLD" / "SELL"
+            "dividend_summary": dict,      # 一、分红持续性 → 汇总(指标 → 数值)
+            "dividend_by_year_md": str,     # 一、分红持续性 → 逐年数据(完整表格)
+            "operating_summary": dict,      # 二、经营稳定性 → 汇总
+            "strengths": list[str],         # 三、优势(依据已并入)
+            "weaknesses": list[str],        # 四、劣势
+            "watch_items": list[str],       # 五、风险与关注点
         }
         或 None(没找到 dividend md 时)
 
-    这是主报告整合 dividend 分析的桥梁:dividend skill 自己已生成独立 markdown,
-    我们这里再把它的事实数字(趋势表)+ 判断结果(评级/风险)汇总进主报告。
+    这是主报告整合 dividend 分析的桥梁。dividend skill 的报告**不含评分 / 评级**
+    (评级由 summary skill 在「综合投资建议」里给),所以这里也不再提取评级。
     """
     memory_dir = Path(memory_dir)
     if not memory_dir.is_dir():
@@ -76,65 +153,23 @@ def load_dividend_data(memory_dir: str | Path) -> Optional[Dict[str, Any]]:
     latest = md_files[-1]
     text = latest.read_text(encoding="utf-8")
 
-    # ── 趋势表 ──
-    # 找 markdown 表格块(以 | 开头的连续行)
-    table_lines: list[str] = []
-    in_table = False
-    for line in text.splitlines():
-        if line.startswith("|"):
-            table_lines.append(line)
-            in_table = True
-        elif in_table and line.strip() == "":
-            # 表格结束
-            break
-        elif in_table and not line.startswith("|"):
-            # 表格结束了
-            break
-    trend_table_md = "\n".join(table_lines) if table_lines else ""
-
-    # ── 关键指标(## 二、关键指标 段) ──
-    key_indicators: Dict[str, str] = {}
-    m = re.search(
-        r"## 二、关键指标\s*\n(.+?)(?=\n##|\Z)",
-        text, re.DOTALL,
-    )
-    if m:
-        section = m.group(1)
-        for row in re.findall(r"\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", section):
-            name, value = row
-            n = name.strip()
-            v = value.strip()
-            # 跳过空、分隔行(---)以及 markdown 表头本身(指标 / 数值)
-            if not n or not v or "---" in n or "---" in v:
-                continue
-            if n in ("指标", "数值"):
-                continue
-            key_indicators[n] = v
-
-    # ── 风险因素(## 六、风险因素 段) ──
-    risk_factors: list[str] = []
-    m = re.search(
-        r"## 六、风险因素\s*\n(.+?)(?=\n##|\Z)",
-        text, re.DOTALL,
-    )
-    if m:
-        for line in m.group(1).splitlines():
-            line = line.strip()
-            if line.startswith("- "):
-                risk_factors.append(line[2:].strip())
-
-    # ── 投资评级 ──
-    investment_rating = ""
-    m = re.search(r"\*\*投资评级:\s*([A-Z]+)\*\*", text)
-    if m:
-        investment_rating = m.group(1).strip()
+    sec_dividend = _extract_section(text, "一、分红持续性")
+    sec_operating = _extract_section(text, "二、经营稳定性")
 
     return {
         "source_md_name": latest.name,
-        "trend_table_md": trend_table_md,
-        "key_indicators": key_indicators,
-        "risk_factors": risk_factors,
-        "investment_rating": investment_rating,
+        "dividend_summary": _parse_kv_table(
+            _extract_first_table(_extract_subsection(sec_dividend, "汇总"))
+        ),
+        "dividend_by_year_md": _extract_first_table(
+            _extract_subsection(sec_dividend, "逐年数据")
+        ),
+        "operating_summary": _parse_kv_table(
+            _extract_first_table(_extract_subsection(sec_operating, "汇总"))
+        ),
+        "strengths": _parse_bullets(_extract_section(text, "三、优势")),
+        "weaknesses": _parse_bullets(_extract_section(text, "四、劣势")),
+        "watch_items": _parse_bullets(_extract_section(text, "五、风险与关注点")),
     }
 
 
@@ -262,49 +297,51 @@ def build_markdown_report(
     # ── 四、红利股分析(可选,依赖 memory_dir 下有没有 dividend 报告) ──
     dividend_section = ""
     tail = ""
-    if dividend and (dividend.get("trend_table_md") or dividend.get("key_indicators")):
-        div_table = dividend.get("trend_table_md") or "*(趋势表缺失)*"
-        div_indicators = dividend.get("key_indicators") or {}
-        div_risks = dividend.get("risk_factors") or []
-        div_rating = dividend.get("investment_rating") or "N/A"
+    if dividend and (
+        dividend.get("dividend_summary")
+        or dividend.get("strengths")
+        or dividend.get("weaknesses")
+    ):
         div_source = dividend.get("source_md_name", "")
+        div_summary = dividend.get("dividend_summary") or {}
+        div_by_year = dividend.get("dividend_by_year_md") or ""
+        ops_summary = dividend.get("operating_summary") or {}
+        strengths = dividend.get("strengths") or []
+        weaknesses = dividend.get("weaknesses") or []
+        watch_items = dividend.get("watch_items") or []
 
-        if div_indicators:
-            indicator_rows = "\n".join(
-                f"| {k} | {v} |" for k, v in div_indicators.items()
-            )
-            indicator_table = indicator_rows  # 仅数据行,表头在外层模板里
-        else:
-            indicator_table = "| 数值 | N/A |"
-
-        risk_md = (
-            "\n".join(f"- {r}" for r in div_risks) if div_risks else "- 暂无"
+        by_year_block = (
+            f"#### 逐年数据\n\n{div_by_year}\n\n" if div_by_year else ""
         )
 
         dividend_section = f"""## 四、红利股分析
 
 > 数据来源: `{div_source}`(由 dividend skill 独立生成,本报告汇总展示)
+> 本节只汇总事实指标与优劣判断,**不含评分 / 评级**;评级见「综合投资建议」。
 
-### 4.1 多年关键指标趋势(分红)
-
-{div_table}
-
-> **口径说明**:分红率(%) = 现金分红总额 / 归母净利润 × 100。
-  送转股(10送X / 10转X)未折算进比率,详见「拆股情况」列。
-
-### 4.2 当年关键指标
+### 4.1 分红持续性
 
 | 指标 | 数值 |
 |------|------|
-{indicator_table}
+{_kv_rows(div_summary)}
 
-### 4.3 分红风险因素
+{by_year_block}### 4.2 经营稳定性
 
-{risk_md}
+| 指标 | 数值 |
+|------|------|
+{_kv_rows(ops_summary)}
 
-### 4.4 分红评级
+### 4.3 优势
 
-**投资评级: {div_rating}**
+{_bullet_list(strengths)}
+
+### 4.4 劣势
+
+{_bullet_list(weaknesses)}
+
+### 4.5 风险与关注点
+
+{_bullet_list(watch_items)}
 
 ---
 """
