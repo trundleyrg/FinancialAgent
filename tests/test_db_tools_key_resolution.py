@@ -94,6 +94,10 @@ def test_get_all_company_name_none_with_stock_code():
 
 # ──────────────────────────────────────────────────────────────────────────────
 # get_multi_year_financial_data
+#
+# 注:实现已改为「逐年选该年最佳可用期间」(FY > H1 > Q3 > Q1),
+# 因此不再走 get_multi_year_all_statements,而是逐年调 get_statement。
+# 这里断言的是**每次查询用的 ReportKey**,取第一条即可。
 # ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -104,7 +108,7 @@ def test_get_multi_year_uses_stock_code_when_provided():
             company_name="某公司", start_year=2020, end_year=2024,
             period="FY", stock_code="600000",
         )
-    key = stmts.get_multi_year_all_statements.call_args_list[0][0][0]
+    key = stmts.get_statement.call_args_list[0][0][0]
     assert key.to_filter().get("stock_code") == "600000"
 
 
@@ -114,7 +118,7 @@ def test_get_multi_year_falls_back_to_company_name():
         db_tools.get_multi_year_financial_data(
             company_name="东阿阿胶", start_year=2020, end_year=2024,
         )
-    key = stmts.get_multi_year_all_statements.call_args_list[0][0][0]
+    key = stmts.get_statement.call_args_list[0][0][0]
     assert key.company_name == "东阿阿胶"
 
 
@@ -126,7 +130,7 @@ def test_get_multi_year_survives_company_name_being_a_stock_code():
             company_name="000423", start_year=2020, end_year=2024,
             stock_code="000423",
         )
-    key = stmts.get_multi_year_all_statements.call_args_list[0][0][0]
+    key = stmts.get_statement.call_args_list[0][0][0]
     assert key.to_filter().get("stock_code") == "000423"
     assert key.to_filter().get("company_name") is None
 
@@ -137,5 +141,5 @@ def test_get_multi_year_company_name_none_with_stock_code():
         db_tools.get_multi_year_financial_data(
             company_name=None, start_year=2020, end_year=2024, stock_code="600000",
         )
-    key = stmts.get_multi_year_all_statements.call_args_list[0][0][0]
+    key = stmts.get_statement.call_args_list[0][0][0]
     assert key.to_filter().get("stock_code") == "600000"

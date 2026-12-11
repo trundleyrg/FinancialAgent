@@ -61,6 +61,61 @@ def _resolve_statement(name: str) -> str:
     raise ValueError(f"未知 statement: {name}")
 
 
+# 报告期回退顺序:当指定期间查不到时,退到该年实际可用的最新期间。
+#
+# 排序依据是**报告期覆盖的时间长度**(从长到短):
+#   H1(1-6月,6个月) > Q3(7-9月,3个月) > Q1(1-3月,3个月) > FY(1-12月,12个月)
+#
+# 注意 FY 排最后:它是"指定期间查不到"的兜底目标之一,但如果 FY 真的存在,
+# 第一次查询(FY)就命中了,根本走不到回退。
+# Q3 排在 Q1 前面:Q3 更接近当前时点,信息更新鲜。
+_PERIOD_FALLBACK_ORDER = ("H1", "Q3", "Q1", "FY")
+
+
+def _resolve_available_period(
+    year: int, available: set,
+) -> Optional[str]:
+    """从可用的报告期集合里挑一个(按 _PERIOD_FALLBACK_ORDER 优先级)。
+
+    Args:
+        year: 年份(仅用于日志/调试)。
+        available: 该年实际有数据的报告期集合(如 {"H1", "Q3"})。
+
+    Returns:
+        选中的报告期;``available`` 为空 → None。
+    """
+    for period in _PERIOD_FALLBACK_ORDER:
+        if period in available:
+            return period
+    return None
+
+
+def _list_available_periods(
+    stock_code: Optional[str],
+    company_name: Optional[str],
+    year: int,
+) -> set:
+    """列出某年实际有数据的报告期集合。
+
+    走 ``StatementRepository.get_statement`` 逐期间探测(而不是裸 SQL),
+    这样单测可以 mock repo,不依赖真实库。
+    """
+    stmts, _ = _get_repos()
+    name, code = _resolve_lookup_name(company_name, stock_code)
+    if not (code or name):
+        return set()
+    found: set = set()
+    for period in ("FY", "H1", "Q3", "Q1"):
+        key = _key(company_name=name, stock_code=code, year=year, period=period)
+        try:
+            row = stmts.get_statement(key, "consolidated_income_statement")
+        except Exception:
+            row = None
+        if row is not None:
+            found.add(period)
+    return found
+
+
 def _key(
     stock_code: Optional[str] = None,
     company_name: Optional[str] = None,
@@ -171,15 +226,40 @@ def get_all_financial_data(
         year / period: 报告期定位。
         stock_code: 6 位股票代码。**建议总是传** —— 它是稳定主键,
             比 company_name 更可靠(公司改名 / 简称不一致时仍能查到)。
+
+    **期间回退**:指定期间查不到时(如年中做分析、当年年报还没出,
+    只有 Q1/H1/Q3 季报),退到该年实际可用的最新期间,避免整份分析
+    因"查不到 FY"而落空。
     """
     stmts, _ = _get_repos()
     name, code = _resolve_lookup_name(company_name, stock_code)
     key = _key(company_name=name, stock_code=code, year=year, period=period)
-    return {
+    out = {
         "balance_sheet":    stmts.get_statement(key, "consolidated_balance_sheet"),
         "income_statement": stmts.get_statement(key, "consolidated_income_statement"),
         "cash_flow":        stmts.get_statement(key, "consolidated_cash_flow_statement"),
     }
+    if out["income_statement"] is not None:
+        return out
+
+    # 落空 → 期间回退
+    available = _list_available_periods(code, name, year)
+    fallback = _resolve_available_period(year, available)
+    if fallback and fallback != period:
+        fkey = _key(
+            company_name=name, stock_code=code, year=year, period=fallback,
+        )
+        out = {
+            "balance_sheet":    stmts.get_statement(fkey, "consolidated_balance_sheet"),
+            "income_statement": stmts.get_statement(fkey, "consolidated_income_statement"),
+            "cash_flow":        stmts.get_statement(fkey, "consolidated_cash_flow_statement"),
+        }
+        if out["income_statement"] is not None:
+            logger.info(
+                "%s %d 的 %s 期间无数据,回退到 %s",
+                stock_code or company_name, year, period, fallback,
+            )
+    return out
 
 
 def get_multi_year_financial_data(
@@ -198,18 +278,36 @@ def get_multi_year_financial_data(
     """
     stmts, _ = _get_repos()
     name, code = _resolve_lookup_name(company_name, stock_code)
-    key = _key(company_name=name, stock_code=code, period=period)
-    multi = stmts.get_multi_year_all_statements(key, start_year, end_year)
-    return {
-        str(y): {
-            k: multi[y].get(k) for k in (
+
+    # 每年各取该年**最佳可用期间**(FY > H1 > Q3 > Q1)。
+    #
+    # 为什么不用单一 period 查整段:年中做分析时当年年报还没出
+    # (如 2026-12 时 2026 只有 H1),若整段都用 period='H1',
+    # 2020-2025 的 FY 数据会全部落空 → 多年趋势表只剩 1 年。
+    # 每年独立选期间,才能拼出完整的时间序列。
+    out: Dict[str, Any] = {}
+    for y in range(start_year, end_year + 1):
+        available = _list_available_periods(code, name, y)
+        if not available:
+            continue
+        # 优先 FY(年报口径最完整),其次按覆盖时间长的季报
+        chosen = next(
+            (p for p in ("FY", "H1", "Q3", "Q1") if p in available),
+            None,
+        )
+        if chosen is None:
+            continue
+        ykey = _key(company_name=name, stock_code=code, year=y, period=chosen)
+        row = {
+            k: stmts.get_statement(ykey, k) for k in (
                 "consolidated_balance_sheet",
                 "consolidated_income_statement",
                 "consolidated_cash_flow_statement",
             )
         }
-        for y in sorted(multi)
-    }
+        if any(v is not None for v in row.values()):
+            out[str(y)] = row
+    return out
 
 
 def check_company_data_availability(

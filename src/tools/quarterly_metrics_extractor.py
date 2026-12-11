@@ -100,6 +100,32 @@ def _detect_column_roles(header_cells: List[Any]) -> Dict[str, int]:
     return roles
 
 
+def _is_kpi_header_table(header_cells: List[Any]) -> bool:
+    """判断一行是不是「主要会计数据」表的表头。
+
+    两种版式都要认:
+
+    1. **首格有标签** —— 首格 ∈ KPI_FIRST_CELL_LABELS
+       (实测 600285 H1 → '主要会计数据';600285 Q3 → '项目')
+    2. **首格为空** —— 有些公司把章节标题放在表外(如「四、主要会计数据和
+       财务指标」是段落标题),表头首格留空,靠列角色识别
+       (实测 000423 2026H1 → ['', '本报告期', '上年同期', None, '本报告期比上年\\n同期增减'])
+
+    第 2 种若不认,整张 KPI 表会被跳过 → 季报营收/净利全丢,
+    报「未找到主要会计数据表」。
+    """
+    if not header_cells:
+        return False
+    first = normalize_metric_label(header_cells[0])
+    if first in KPI_FIRST_CELL_LABELS:
+        return True
+    if first:
+        return False
+    # 首格为空 → 用列角色兜底:能识别出「本报告期 / 本报告期末 / 年初至报告期末」
+    # 任一数据列,才认为是 KPI 表头(避免把普通空首格表误判)
+    return bool(_detect_column_roles(header_cells))
+
+
 def _is_sub_header_row(row: List[Any]) -> bool:
     """判断一行是不是表内的子表头（如 '本报告期末 | 上年度末 | ...'）。"""
     if not row:
@@ -139,7 +165,7 @@ class QuarterlyMetricsExtractor:
                     continue
 
                 first_cell = normalize_metric_label(rows[0][0])
-                is_header_table = first_cell in KPI_FIRST_CELL_LABELS
+                is_header_table = _is_kpi_header_table(rows[0])
 
                 if is_header_table:
                     roles = _detect_column_roles(rows[0])

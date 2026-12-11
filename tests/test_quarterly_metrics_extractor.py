@@ -110,3 +110,55 @@ def test_extract_h1():
     assert cur["weighted_roe"] == 14.65
     assert cur["total_assets"] == 5572227469.60
     assert cur["total_equity_attributable_to_parent"] == 3066393164.32
+
+
+# ── 首格为空的 KPI 表版式(000423 2026H1)───────────────────────────
+#
+# 背景:不同公司的「主要会计数据」表版式不同。000423 2026 半年报的
+# 表头首格是**空字符串**(章节标题「四、主要会计数据和财务指标」在表外),
+# 而现有实现要求首格 ∈ ("项目","主要会计数据","主要财务指标"),
+# 于是整张表被跳过 → 报「未找到主要会计数据表」,季报 KPI 全丢。
+#
+# 实测:
+#   600285 H1 → first='主要会计数据'  ✅ 匹配
+#   600285 Q3 → first='项目'          ✅ 匹配
+#   000423 H1 → first=''              ❌ 不匹配
+
+H1_BLANK_HEADER_PDF = Path("data/000423/东阿阿胶_000423_2026H1.pdf")
+
+
+@pytest.mark.skipif(
+    not H1_BLANK_HEADER_PDF.exists(), reason="缺 000423 2026H1 夹具",
+)
+def test_extract_h1_with_blank_first_cell():
+    """首格为空但列角色可识别的 KPI 表,也要能抽出来。"""
+    data = QuarterlyMetricsExtractor(str(H1_BLANK_HEADER_PDF)).extract()
+    cur = data["CURRENT"]
+    assert cur["operating_revenue"] == 3155143496.50
+    assert cur["net_profit_attributable_to_parent"] == 860377588.81
+    assert cur["net_profit_deducted_non_recurring"] == 819872358.90
+    assert cur["net_cash_from_operations"] == 81567258.59
+    assert cur["basic_eps"] == 1.3400
+
+
+@pytest.mark.skipif(
+    not H1_BLANK_HEADER_PDF.exists(), reason="缺 000423 2026H1 夹具",
+)
+def test_blank_first_cell_table_is_recognized_by_column_roles():
+    """判据:首格为空时,靠列角色(本报告期 / 年初至报告期末)判定是 KPI 表。"""
+    from src.tools.quarterly_metrics_extractor import (
+        _detect_column_roles,
+        _is_kpi_header_table,
+    )
+
+    # 首格空 + 有「本报告期」列 → 是 KPI 表
+    assert _is_kpi_header_table(["", "本报告期", "上年同期", None, "本报告期比上年\n同期增减"])
+    # 首格空 + 无任何角色列 → 不是
+    assert not _is_kpi_header_table(["", "", "", ""])
+    # 原有三种首格仍然有效
+    assert _is_kpi_header_table(["项目", "本报告期", "上年同期"])
+    assert _is_kpi_header_table(["主要会计数据", "本报告期\n（1－6月）", "上年同期"])
+    assert _is_kpi_header_table(["主要财务指标", "本报告期", "上年同期"])
+    # 列角色本身也要正确
+    roles = _detect_column_roles(["", "本报告期", "上年同期", None, "本报告期比上年\n同期增减"])
+    assert roles.get("current") == 1, f"本报告期列索引应识别为 1,实际 {roles}"
