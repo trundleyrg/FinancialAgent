@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from src.skills.dividend.tools import (
+from src.skills.dividend.dividend_tools import (
     _compute_payout_from_events,
     _pick_net_profit,
     extract_dividend_info,
@@ -125,7 +125,7 @@ def test_multi_year_summary_prefers_attributable_net_profit(monkeypatch, tmp_pat
     balance = {"total_assets": 1e10}
 
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_all_financial_data",
+        "src.skills.dividend.dividend_skill.get_all_financial_data",
         lambda **kw: {
             "balance_sheet": balance,
             "income_statement": income,
@@ -133,7 +133,7 @@ def test_multi_year_summary_prefers_attributable_net_profit(monkeypatch, tmp_pat
         },
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_multi_year_financial_data",
+        "src.skills.dividend.dividend_skill.get_multi_year_financial_data",
         lambda **kw: {
             "2024": {
                 "consolidated_income_statement": income,
@@ -143,29 +143,29 @@ def test_multi_year_summary_prefers_attributable_net_profit(monkeypatch, tmp_pat
         },
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.calculate_profitability",
+        "src.skills.dividend.dividend_skill.calculate_profitability",
         lambda inc, bs: {"gross_margin": 68.0, "net_margin": 20.0, "roe": 7.7},
     )
-    monkeypatch.setattr("src.skills.dividend.skill.calculate_liquidity", lambda bs: {})
-    monkeypatch.setattr("src.skills.dividend.skill.calculate_solvency", lambda bs, inc: {})
+    monkeypatch.setattr("src.skills.dividend.dividend_skill.calculate_liquidity", lambda bs: {})
+    monkeypatch.setattr("src.skills.dividend.dividend_skill.calculate_solvency", lambda bs, inc: {})
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_stock_market_data",
+        "src.skills.dividend.dividend_skill.get_stock_market_data",
         lambda code: {"pe_pb_history": []},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.get_dividend_stats_with_fallback",
+        "src.skills.dividend.dividend_skill.get_dividend_stats_with_fallback",
         lambda code, years=5: {},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.compute_dividend_stability_years",
+        "src.skills.dividend.dividend_skill.compute_dividend_stability_years",
         lambda *a, **k: 10,
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill._fetch_total_shares",
+        "src.skills.dividend.dividend_skill._fetch_total_shares",
         lambda *a, **k: 643_976_824.0,
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.query_dividend_events",
+        "src.skills.dividend.dividend_skill.query_dividend_events",
         lambda *a, **k: [{
             "event_type": "cash_dividend",
             "cash_per_10_shares": 6.601386,
@@ -173,7 +173,7 @@ def test_multi_year_summary_prefers_attributable_net_profit(monkeypatch, tmp_pat
         }],
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.query_dividend_events_by_year",
+        "src.skills.dividend.dividend_skill.query_dividend_events_by_year",
         lambda *a, **k: {"2024": [{
             "event_type": "cash_dividend",
             "cash_per_10_shares": 6.601386,
@@ -181,11 +181,11 @@ def test_multi_year_summary_prefers_attributable_net_profit(monkeypatch, tmp_pat
         }]},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.fetch_total_shares_by_year",
+        "src.skills.dividend.dividend_skill.fetch_total_shares_by_year",
         lambda *a, **k: {"2024": 643_976_824.0},
     )
     monkeypatch.setattr(
-        "src.skills.dividend.skill.save_skill_result", lambda *a, **k: True,
+        "src.skills.dividend.dividend_skill.save_skill_result", lambda *a, **k: True,
     )
 
     fake_chain = MagicMock()
@@ -205,7 +205,7 @@ def test_multi_year_summary_prefers_attributable_net_profit(monkeypatch, tmp_pat
             return self._inner.invoke(x)
 
     monkeypatch.setattr(
-        "src.skills.dividend.skill.ChatPromptTemplate.from_messages",
+        "src.skills.dividend.dividend_skill.ChatPromptTemplate.from_messages",
         lambda msgs: _Chain(fake_chain),
     )
 

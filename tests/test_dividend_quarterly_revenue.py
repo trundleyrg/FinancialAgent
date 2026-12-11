@@ -23,7 +23,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from src.skills.dividend.tools import (
+from src.skills.dividend.dividend_tools import (
     _QUARTER_PERIOD_ORDER,
     _QUARTER_PERIOD_WINDOWS,
     query_quarterly_revenue_series,
@@ -45,7 +45,7 @@ def _patch_conn(monkeypatch, rows):
     fake_db = MagicMock()
     fake_db._duckdb_conn = conn
     monkeypatch.setattr(
-        "src.skills.dividend.tools.get_db", lambda: fake_db,
+        "src.skills.dividend.dividend_tools.get_db", lambda: fake_db,
     )
     return conn
 
@@ -112,7 +112,7 @@ def test_query_series_returns_empty_on_db_error(monkeypatch):
         lambda self: (_ for _ in ()).throw(RuntimeError("db down"))
     )
     monkeypatch.setattr(
-        "src.skills.dividend.tools.get_db", lambda: fake_db,
+        "src.skills.dividend.dividend_tools.get_db", lambda: fake_db,
     )
     assert query_quarterly_revenue_series("600285", years=2, end_year=2025) == {}
 
@@ -194,20 +194,21 @@ def test_quarter_period_constants():
 
 
 def _build_md(**kwargs):
-    from src.skills.dividend.tools import build_dividend_markdown
+    """构造一份含季报子节的报告(新结构:持续性 / 稳定性 / 优劣)。"""
+    from src.skills.dividend.dividend_report import build_dividend_report
 
     result = {
         "dividend_yield": 4.3,
         "payout_ratio": 70.6,
         "dividend_stability_years": 5,
         "cash_flow_coverage": 1.4,
-        "profitability": {"gross_margin": 75.0, "net_margin": 20.0, "roe": 12.0},
-        "solvency": {"debt_to_asset": 38.0},
+        "strengths": [],
+        "weaknesses": [],
+        "watch_items": [],
         "valuation": {"pe_ratio": 14.9, "pb_ratio": 3.6},
-        "risk_factors": [],
     }
-    return build_dividend_markdown(result, company_name="测试", stock_code="000001",
-                                  report_year=2025, **kwargs)
+    return build_dividend_report(result, company_name="测试", stock_code="000001",
+                                 report_year=2025, **kwargs)
 
 
 def test_markdown_includes_quarterly_section_after_trend_table(tmp_path):
@@ -227,12 +228,12 @@ def test_markdown_includes_quarterly_section_after_trend_table(tmp_path):
     assert "近两年季报收入变化" in md
     assert "charts/quarterly_revenue_2025.png" in md
     assert "覆盖窗口" in md
-    # 位置:在「一、关键指标趋势」之后、「二、关键指标」之前
-    pos_trend = md.index("## 一、关键指标趋势")
+    # 位置:在「二、经营稳定性」之内、「三、优势」之前
+    pos_operating = md.index("## 二、经营稳定性")
     pos_quarterly = md.index("近两年季报收入变化")
-    pos_key = md.index("## 二、关键指标")
-    assert pos_trend < pos_quarterly < pos_key, (
-        "季报 section 应在「一、关键指标趋势」之下、「二、关键指标」之前"
+    pos_strengths = md.index("## 三、优势")
+    assert pos_operating < pos_quarterly < pos_strengths, (
+        "季报 section 应在「二、经营稳定性」之内、「三、优势」之前"
     )
 
 

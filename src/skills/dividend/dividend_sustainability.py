@@ -1,0 +1,604 @@
+"""分红持续性 + 经营稳定性 指标计算(纯函数,不碰 DB / 不做 IO)。
+
+dividend skill 重构后的核心模块。设计原则:
+
+- skill 只回答两件事 ——「分红能不能持续」和「经营稳不稳定」。
+- 所有事实指标由本模块算好,LLM 只负责据此写优势 / 劣势,
+  **不允许自己算指标**,也不产出任何个股评分 / 评级。
+- 输入是 skill 已经查好的多年三表摘要 + 分红事件 + 总股本;
+  输出是可直接进 LLM prompt 和 markdown 报告的 dict。
+
+输出形状(``compute_sustainability``)::
+
+    {
+        "window": {"years": ["2020", ...], "year_count": 5},
+        "dividend_sustainability": {
+            "summary": {<标量 + 年份列表>},
+            "by_year": [{"年份": "2020", "每股分红(元)": ..., ...}, ...],
+        },
+        "operating_stability": {
+            "summary": {...},
+            "by_year": [{"年份": "2020", "营业收入(亿元)": ..., ...}, ...],
+        },
+    }
+
+``summary`` 的 key 是英文 snake_case(机器可读),``by_year`` 的 key 是中文列名
+(直接当表格表头用,markdown 与 LLM 共用同一份数据)。
+
+金额单位:三表原始字段是「元」,``by_year`` 里带「亿元」的列已换算;
+倍数列是「倍」,百分比列是 0-100 的浮点。缺失一律用 None,不用 0 冒充。
+"""
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, Iterable, List, Optional
+
+from src.skills.dividend.dividend_tools import (
+    _fmt_split_qty,
+    _sum_dividend_from_events,
+    compute_debt_breakdown,
+)
+
+YI = 1e8  # 元 → 亿元
+
+# 现金分红事件类型(与 tools._sum_dividend_from_events 同口径)
+_CASH_EVENT_TYPES = ("cash_dividend", "combination")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 基础工具
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def _num(v: Any) -> Optional[float]:
+    """任意输入 → float;None / bool / 非数字 / NaN / inf → None。"""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(x) or math.isinf(x):
+        return None
+    return x
+
+
+def _r(v: Optional[float], n: int = 2) -> Optional[float]:
+    """保留 n 位小数;None 原样返回。"""
+    return None if v is None else round(v, n)
+
+
+def _yi(v: Optional[float]) -> Optional[float]:
+    """元 → 亿元。"""
+    return None if v is None else v / YI
+
+
+def _clean(vals: Iterable[Optional[float]]) -> List[float]:
+    return [v for v in vals if v is not None]
+
+
+def _mean(vals: Iterable[Optional[float]]) -> Optional[float]:
+    xs = _clean(vals)
+    return sum(xs) / len(xs) if xs else None
+
+
+def _std(vals: Iterable[Optional[float]]) -> Optional[float]:
+    """总体标准差(ddof=0)。有效样本 < 2 → None(单点没有波动可言)。"""
+    xs = _clean(vals)
+    if len(xs) < 2:
+        return None
+    m = sum(xs) / len(xs)
+    return math.sqrt(sum((x - m) ** 2 for x in xs) / len(xs))
+
+
+def _min(vals: Iterable[Optional[float]]) -> Optional[float]:
+    xs = _clean(vals)
+    return min(xs) if xs else None
+
+
+def _max(vals: Iterable[Optional[float]]) -> Optional[float]:
+    xs = _clean(vals)
+    return max(xs) if xs else None
+
+
+def _ratio(numer: Optional[float], denom: Optional[float]) -> Optional[float]:
+    """numer / denom(倍数)。denom 为 None / 0 → None。"""
+    n, d = _num(numer), _num(denom)
+    if n is None or d is None or d == 0:
+        return None
+    return n / d
+
+
+def _pct(numer: Optional[float], denom: Optional[float]) -> Optional[float]:
+    """numer / denom × 100(%)。denom 为 None / 0 → None。"""
+    r = _ratio(numer, denom)
+    return None if r is None else r * 100.0
+
+
+def _years(d: Optional[Dict[str, Any]]) -> List[str]:
+    """把 dict 的 key 归一成字符串年份并升序排序。"""
+    keys = [str(k) for k in (d or {}).keys()]
+    try:
+        return sorted(keys, key=int)
+    except (TypeError, ValueError):
+        return sorted(keys)
+
+
+def _yoy(series: Dict[str, Optional[float]], years: List[str]) -> Dict[str, Optional[float]]:
+    """逐年同比(%)。首年 / 上年缺失 / 上年 <= 0 → None。
+
+    只与**相邻上一年**比,不做跨缺口回溯 —— 窗口中间断档时,断档后第一年的
+    同比为 None,避免拿两年前的数据当"上年"。
+    """
+    out: Dict[str, Optional[float]] = {}
+    for i, y in enumerate(years):
+        cur = _num(series.get(y))
+        if i == 0:
+            out[y] = None
+            continue
+        prev = _num(series.get(years[i - 1]))
+        if cur is None or prev is None or prev <= 0:
+            out[y] = None
+            continue
+        out[y] = (cur - prev) / prev * 100.0
+    return out
+
+
+def _cagr(series: Dict[str, Optional[float]], years: List[str]) -> Optional[float]:
+    """首年 → 末年 CAGR(%)。
+
+    年数按**年份差**算(不是样本个数),两端任一缺失 / <= 0 → None。
+    """
+    pts = [(int(y), _num(series.get(y))) for y in years]
+    pts = [(y, v) for y, v in pts if v is not None and v > 0]
+    if len(pts) < 2:
+        return None
+    (y0, v0), (y1, v1) = pts[0], pts[-1]
+    if y1 <= y0:
+        return None
+    return ((v1 / v0) ** (1.0 / (y1 - y0)) - 1.0) * 100.0
+
+
+def _below(series: Dict[str, Optional[float]], years: List[str], threshold: float) -> List[str]:
+    return [y for y in years if series.get(y) is not None and series[y] < threshold]
+
+
+def _above(series: Dict[str, Optional[float]], years: List[str], threshold: float) -> List[str]:
+    return [y for y in years if series.get(y) is not None and series[y] > threshold]
+
+
+def _split_label(bonus: float, capitalized: float) -> str:
+    """送转情况显示:「10送X转Y」/「10送X」/「10转Y」/「无」。"""
+    if bonus > 0 and capitalized > 0:
+        return f"10送{_fmt_split_qty(bonus)}转{_fmt_split_qty(capitalized)}"
+    if bonus > 0:
+        return f"10送{_fmt_split_qty(bonus)}"
+    if capitalized > 0:
+        return f"10转{_fmt_split_qty(capitalized)}"
+    return "无"
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 主题一:分红持续性
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def compute_dividend_sustainability(
+    multi_year_summary: Dict[str, Dict[str, Any]],
+    events_by_year: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    shares_by_year: Optional[Dict[str, float]] = None,
+    debt_by_year: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """算「分红能不能持续」的三组指标:连续性 / 支付能力 / 分红来源。
+
+    Args:
+        multi_year_summary: ``{year_str: {...}}``,skill 挑好的多年三表字段。
+            本函数读取:net_profit(归母)、net_cash_from_operations、
+            cash_for_fixed_assets、net_cash_from_financing、
+            cash_for_dividend_and_interest(事件缺失时的估算分子)、monetary_funds。
+        events_by_year: ``{year_str: [event_dict, ...]}``,来自
+            ``capital_change_events``;event 字段见 tools.query_dividend_events_by_year。
+        shares_by_year: ``{year_str: total_shares}``,用于把每 10 股派息反推成总额。
+        debt_by_year: ``{year_str: 合并资产负债表 dict}``,用于算有息负债变动。
+
+    Returns:
+        ``{"summary": {...}, "by_year": [...]}``,见模块 docstring。
+    """
+    summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
+    years = _years(summary_in)
+    events = {str(k): (v or []) for k, v in (events_by_year or {}).items()}
+    shares = {str(k): _num(v) for k, v in (shares_by_year or {}).items()}
+    debt = {str(k): (v or {}) for k, v in (debt_by_year or {}).items()}
+
+    # ── 逐年:分红总额 / 每股分红 / 拆股 / 中期分配 ──────────────────────────
+    dividend_total: Dict[str, Optional[float]] = {}   # 元
+    dividend_source: Dict[str, Optional[str]] = {}
+    dps: Dict[str, Optional[float]] = {}             # 元/股
+    split: Dict[str, str] = {}
+    interim_years: List[str] = []
+
+    for y in years:
+        evs = events.get(y) or []
+        total = _sum_dividend_from_events(evs, shares.get(y))
+        if total is not None and total > 0:
+            dividend_total[y] = float(total)
+            dividend_source[y] = "capital_change_events"
+        else:
+            # 事件缺失 → 退到现金流量表「分配股利、利润或偿付利息支付的现金」
+            # (含利息,仅作估算,source 字段会标明)
+            fallback = _num(summary_in[y].get("cash_for_dividend_and_interest"))
+            if fallback is not None and fallback > 0:
+                dividend_total[y] = fallback
+                dividend_source[y] = "cash_flow"
+            else:
+                dividend_total[y] = None
+                dividend_source[y] = None
+
+        per10 = sum(
+            _num(e.get("cash_per_10_shares")) or 0.0
+            for e in evs
+            if e.get("event_type") in _CASH_EVENT_TYPES
+            and (_num(e.get("cash_per_10_shares")) or 0.0) > 0
+        )
+        if per10 > 0:
+            dps[y] = per10 / 10.0
+        elif (
+            dividend_source.get(y) == "capital_change_events"
+            and dividend_total.get(y)
+            and shares.get(y)
+        ):
+            # 公告里「每 10 股派 X 元」解析不出来(实测 000423 2022 为 0),
+            # 但公告披露的现金分红总额可用 → 用总额 ÷ 总股本反推每股分红。
+            # 只在 events 路径反推:现金流兜底值含利息,派生出的 DPS 会被抬高。
+            dps[y] = float(dividend_total[y]) / float(shares[y])
+        else:
+            dps[y] = None
+
+        bonus = sum(_num(e.get("bonus_shares_per_10")) or 0.0 for e in evs)
+        capitalized = sum(_num(e.get("capitalized_shares_per_10")) or 0.0 for e in evs)
+        split[y] = _split_label(bonus, capitalized)
+
+        if any(e.get("dividend_kind") == "interim" for e in evs):
+            interim_years.append(y)
+
+    has_dividend = {y: (dividend_total[y] or 0.0) > 0 for y in years}
+    gap_years = [y for y in years if not has_dividend[y]]
+
+    # 连续分红年限(窗口内,从最新年往前数,遇断即停)
+    consecutive = 0
+    for y in reversed(years):
+        if has_dividend[y]:
+            consecutive += 1
+        else:
+            break
+
+    # 每股分红下调年份:DPS 比相邻上年低超过 0.01 元/股(过滤解析噪音)
+    dps_cut_years: List[str] = []
+    for i, y in enumerate(years):
+        if i == 0:
+            continue
+        cur, prev = dps[y], dps[years[i - 1]]
+        if cur is not None and prev is not None and cur < prev - 0.01:
+            dps_cut_years.append(y)
+
+    # ── 逐年:支付能力 ───────────────────────────────────────────────────────
+    net_profit = {y: _num(summary_in[y].get("net_profit")) for y in years}
+    ocf = {y: _num(summary_in[y].get("net_cash_from_operations")) for y in years}
+    capex = {y: _num(summary_in[y].get("cash_for_fixed_assets")) for y in years}
+    monetary = {y: _num(summary_in[y].get("monetary_funds")) for y in years}
+    financing = {y: _num(summary_in[y].get("net_cash_from_financing")) for y in years}
+
+    payout: Dict[str, Optional[float]] = {}
+    payout_with_loss_years: List[str] = []
+    for y in years:
+        d, np_ = dividend_total[y], net_profit[y]
+        if d is None or d <= 0 or np_ is None:
+            payout[y] = None
+        elif np_ <= 0:
+            # 亏损 / 零利润年份仍分红:分红率无意义,单独记为「亏损年份分红」
+            payout[y] = None
+            payout_with_loss_years.append(y)
+        else:
+            payout[y] = d / np_ * 100.0
+
+    fcf: Dict[str, Optional[float]] = {}
+    for y in years:
+        # capex 缺失时不算 FCF —— 当成 0 会把 FCF 系统性高估
+        fcf[y] = (ocf[y] - capex[y]) if ocf[y] is not None and capex[y] is not None else None
+
+    ocf_cov = {y: _ratio(ocf[y], dividend_total[y]) for y in years}
+    fcf_cov = {y: _ratio(fcf[y], dividend_total[y]) for y in years}
+    cash_to_div = {y: _ratio(monetary[y], dividend_total[y]) for y in years}
+    fin_to_div = {y: _ratio(financing[y], dividend_total[y]) for y in years}
+
+    # 借钱分红嫌疑:筹资活动净流入 > 0 且 FCF 覆盖 < 1
+    borrowing_years = [
+        y for y in years
+        if has_dividend[y]
+        and financing[y] is not None and financing[y] > 0
+        and fcf_cov[y] is not None and fcf_cov[y] < 1
+    ]
+
+    # ── 逐年:有息负债变动(亿元) ─────────────────────────────────────────────
+    interest_debt: Dict[str, Optional[float]] = {}
+    for y in years:
+        bs = debt.get(y)
+        if bs:
+            i, _ni, _total, _ip, _nip = compute_debt_breakdown(bs)
+            interest_debt[y] = i
+        else:
+            interest_debt[y] = None
+    interest_debt_change: Dict[str, Optional[float]] = {}
+    for idx, y in enumerate(years):
+        cur = interest_debt[y]
+        prev = interest_debt[years[idx - 1]] if idx > 0 else None
+        interest_debt_change[y] = (
+            (cur - prev) / YI if cur is not None and prev is not None else None
+        )
+
+    share_change = _yoy(shares, years)
+
+    by_year = [
+        {
+            "年份": y,
+            "每股分红(元)": _r(dps[y], 4),
+            "分红总额(亿元)": _r(_yi(dividend_total[y])),
+            "分红率(%)": _r(payout[y]),
+            "经营现金流覆盖(倍)": _r(ocf_cov[y]),
+            "自由现金流覆盖(倍)": _r(fcf_cov[y]),
+            "货币资金/分红(倍)": _r(cash_to_div[y]),
+            "筹资净额/分红(倍)": _r(fin_to_div[y]),
+            "拆股情况": split[y],
+        }
+        for y in years
+    ]
+
+    summary = {
+        # 连续性
+        "dividend_years": len([y for y in years if has_dividend[y]]),
+        "gap_years": gap_years,
+        "consecutive_years_in_window": consecutive,
+        "dps_cagr_pct": _r(_cagr(dps, years)),
+        "dps_cut_years": dps_cut_years,
+        "dividend_total_cagr_pct": _r(_cagr(dividend_total, years)),
+        "dividend_source_by_year": dividend_source,
+        "interim_dividend_years": interim_years,
+        # 支付能力
+        "payout_ratio_mean_pct": _r(_mean(payout.values())),
+        "payout_ratio_std_pct": _r(_std(payout.values())),
+        "payout_ratio_min_pct": _r(_min(payout.values())),
+        "payout_ratio_max_pct": _r(_max(payout.values())),
+        "payout_over_100_years": _above(payout, years, 100.0),
+        "payout_with_loss_years": payout_with_loss_years,
+        "ocf_coverage_min": _r(_min(ocf_cov.values())),
+        "ocf_coverage_below_1_years": _below(ocf_cov, years, 1.0),
+        "fcf_coverage_min": _r(_min(fcf_cov.values())),
+        "fcf_coverage_below_1_years": _below(fcf_cov, years, 1.0),
+        "cash_to_dividend_min": _r(_min(cash_to_div.values())),
+        # 分红来源
+        "financing_to_dividend_max": _r(_max(fin_to_div.values())),
+        "borrowing_to_pay_dividend_years": borrowing_years,
+        "interest_debt_change_yi_by_year": {
+            y: _r(interest_debt_change[y]) for y in years
+        },
+        "share_change_pct_by_year": {y: _r(share_change[y]) for y in years},
+    }
+
+    return {"summary": summary, "by_year": by_year}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 主题二:经营稳定性
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def compute_operating_stability(
+    multi_year_summary: Dict[str, Dict[str, Any]],
+    debt_by_year: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """算「经营稳不稳定」的四组指标:盈利 / 现金流质量 / 偿债(含季度在 skill 侧)。
+
+    Args:
+        multi_year_summary: ``{year_str: {...}}``。本函数读取:
+            operating_revenue / operating_costs / net_profit(归母) /
+            operating_profit / financial_expenses / interest_expense_detail /
+            net_cash_from_operations / cash_for_fixed_assets / total_assets /
+            total_liabilities / total_equity_parent / monetary_funds。
+
+            两处 fallback(实测 000423 / 600285 五年都缺):
+            - ``total_equity_parent`` 缺失 → 用「资产总计 − 负债合计」反推权益
+            - ``financial_expenses`` 缺失 → 用「营业利润 ÷ 利息费用」算利息保障倍数
+        debt_by_year: ``{year_str: 合并资产负债表 dict}``,算有息负债用。
+            某年缺失时,该年有息负债相关指标为 None(不用 0 冒充「没有有息负债」)。
+
+    Returns:
+        ``{"summary": {...}, "by_year": [...]}``。
+    """
+    summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
+    years = _years(summary_in)
+    debt = {str(k): (v or {}) for k, v in (debt_by_year or {}).items()}
+
+    def _pick(key: str) -> Dict[str, Optional[float]]:
+        return {y: _num(summary_in[y].get(key)) for y in years}
+
+    revenue = _pick("operating_revenue")
+    costs = _pick("operating_costs")
+    net_profit = _pick("net_profit")
+    operating_profit = _pick("operating_profit")
+    financial_expenses = _pick("financial_expenses")
+    interest_expense_detail = _pick("interest_expense_detail")
+    ocf = _pick("net_cash_from_operations")
+    capex = _pick("cash_for_fixed_assets")
+    total_assets = _pick("total_assets")
+    monetary = _pick("monetary_funds")
+    equity_parent = _pick("total_equity_parent")
+    total_liabilities_summary = _pick("total_liabilities")
+
+    # 归母权益 fallback:PDF 解析常常漏掉「所有者权益合计」小计,
+    # 但「资产总计 − 负债合计」恒等于所有者权益合计(会计恒等式)。
+    # 实测 000423 2020-2024 五年 total_owners_equity 全为 NULL,
+    # 用这条 fallback 才能算出 ROE。
+    for y in years:
+        if equity_parent[y] is None:
+            ta, tl = total_assets[y], total_liabilities_summary[y]
+            if ta is not None and tl is not None and ta > tl:
+                equity_parent[y] = ta - tl
+
+    # ── 盈利 ────────────────────────────────────────────────────────────────
+    gross_margin: Dict[str, Optional[float]] = {}
+    for y in years:
+        rev, cost = revenue[y], costs[y]
+        gross_margin[y] = (
+            (rev - cost) / rev * 100.0
+            if rev is not None and cost is not None and rev > 0
+            else None
+        )
+    net_margin = {y: _pct(net_profit[y], revenue[y]) if (revenue[y] or 0) > 0 else None for y in years}
+    roe = {
+        y: _pct(net_profit[y], equity_parent[y]) if (equity_parent[y] or 0) > 0 else None
+        for y in years
+    }
+
+    revenue_yoy = _yoy(revenue, years)
+    net_profit_yoy = _yoy(net_profit, years)
+
+    # ── 现金流质量 ──────────────────────────────────────────────────────────
+    fcf: Dict[str, Optional[float]] = {}
+    for y in years:
+        fcf[y] = (ocf[y] - capex[y]) if ocf[y] is not None and capex[y] is not None else None
+
+    ocf_to_np: Dict[str, Optional[float]] = {}
+    for y in years:
+        # 净利 <= 0 时比值没有意义(负数会让「< 1」判定失真)
+        ocf_to_np[y] = (
+            _ratio(ocf[y], net_profit[y])
+            if net_profit[y] is not None and net_profit[y] > 0
+            else None
+        )
+    capex_to_revenue = {
+        y: _pct(capex[y], revenue[y]) if (revenue[y] or 0) > 0 else None
+        for y in years
+    }
+
+    # ── 偿债 ────────────────────────────────────────────────────────────────
+    total_liab: Dict[str, Optional[float]] = {}
+    interest_debt: Dict[str, Optional[float]] = {}
+    interest_ratio: Dict[str, Optional[float]] = {}
+    for y in years:
+        bs = debt.get(y)
+        if bs:
+            i, _ni, total, i_pct, _ni_pct = compute_debt_breakdown(bs)
+            interest_debt[y] = i
+            interest_ratio[y] = i_pct
+            total_liab[y] = total if total > 0 else _num(summary_in[y].get("total_liabilities"))
+        else:
+            interest_debt[y] = None
+            interest_ratio[y] = None
+            total_liab[y] = _num(summary_in[y].get("total_liabilities"))
+
+    debt_to_asset = {
+        y: _pct(total_liab[y], total_assets[y]) if (total_assets[y] or 0) > 0 else None
+        for y in years
+    }
+    cash_to_interest_debt = {
+        y: _ratio(monetary[y], interest_debt[y])
+        if interest_debt[y] is not None and interest_debt[y] > 0
+        else None
+        for y in years
+    }
+    interest_coverage: Dict[str, Optional[float]] = {}
+    for y in years:
+        fe, op = financial_expenses[y], operating_profit[y]
+        if fe is not None and fe > 0 and op is not None:
+            # 财务费用口径:(营业利润 + 财务费用) ÷ 财务费用
+            interest_coverage[y] = (op + fe) / fe
+        elif interest_expense_detail[y] is not None and interest_expense_detail[y] > 0 and op is not None:
+            # 财务费用字段缺失(实测 000423 / 600285 五年全 NULL)时,
+            # 退回「利息费用」口径:营业利润 ÷ 利息费用(EBIT / 利息费用)。
+            # 利息费用 ≤ 0(净利息收入)时该倍数没有意义 → None。
+            interest_coverage[y] = op / float(interest_expense_detail[y])
+        else:
+            interest_coverage[y] = None
+
+    by_year = [
+        {
+            "年份": y,
+            "营业收入(亿元)": _r(_yi(revenue[y])),
+            "归母净利润(亿元)": _r(_yi(net_profit[y])),
+            "营收YoY(%)": _r(revenue_yoy[y]),
+            "净利YoY(%)": _r(net_profit_yoy[y]),
+            "毛利率(%)": _r(gross_margin[y]),
+            "净利率(%)": _r(net_margin[y]),
+            "ROE(%)": _r(roe[y]),
+            "经营现金流(亿元)": _r(_yi(ocf[y])),
+            "净现比(倍)": _r(ocf_to_np[y]),
+            "自由现金流(亿元)": _r(_yi(fcf[y])),
+            "资本开支/营收(%)": _r(capex_to_revenue[y]),
+            "资产负债率(%)": _r(debt_to_asset[y]),
+            "有息负债(亿元)": _r(_yi(interest_debt[y])),
+            "有息占比(%)": _r(interest_ratio[y]),
+            "货币资金/有息负债(倍)": _r(cash_to_interest_debt[y]),
+            "利息保障倍数(倍)": _r(interest_coverage[y]),
+        }
+        for y in years
+    ]
+
+    summary = {
+        # 盈利
+        "revenue_cagr_pct": _r(_cagr(revenue, years)),
+        "revenue_negative_growth_years": _below(revenue_yoy, years, 0.0),
+        "revenue_yoy_std_pct": _r(_std(revenue_yoy.values())),
+        "net_profit_cagr_pct": _r(_cagr(net_profit, years)),
+        "net_profit_negative_growth_years": _below(net_profit_yoy, years, 0.0),
+        "net_profit_yoy_std_pct": _r(_std(net_profit_yoy.values())),
+        "net_profit_loss_years": [
+            y for y in years if net_profit[y] is not None and net_profit[y] <= 0
+        ],
+        "gross_margin_min_pct": _r(_min(gross_margin.values())),
+        "gross_margin_std_pct": _r(_std(gross_margin.values())),
+        "net_margin_min_pct": _r(_min(net_margin.values())),
+        "net_margin_std_pct": _r(_std(net_margin.values())),
+        "roe_min_pct": _r(_min(roe.values())),
+        "roe_std_pct": _r(_std(roe.values())),
+        # 现金流质量
+        "ocf_negative_years": [
+            y for y in years if ocf[y] is not None and ocf[y] < 0
+        ],
+        "ocf_to_net_profit_mean": _r(_mean(ocf_to_np.values())),
+        "ocf_to_net_profit_below_1_years": _below(ocf_to_np, years, 1.0),
+        "fcf_negative_years": [
+            y for y in years if fcf[y] is not None and fcf[y] < 0
+        ],
+        "capex_to_revenue_mean_pct": _r(_mean(capex_to_revenue.values())),
+        # 偿债
+        "debt_to_asset_max_pct": _r(_max(debt_to_asset.values())),
+        "interest_debt_ratio_max_pct": _r(_max(interest_ratio.values())),
+        "cash_to_interest_debt_min": _r(_min(cash_to_interest_debt.values())),
+        "interest_coverage_min": _r(_min(interest_coverage.values())),
+    }
+
+    return {"summary": summary, "by_year": by_year}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 入口
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def compute_sustainability(
+    multi_year_summary: Dict[str, Dict[str, Any]],
+    events_by_year: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    shares_by_year: Optional[Dict[str, float]] = None,
+    debt_by_year: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """两个主题一起算,返回 ``{window, dividend_sustainability, operating_stability}``。"""
+    years = _years(multi_year_summary)
+    return {
+        "window": {"years": years, "year_count": len(years)},
+        "dividend_sustainability": compute_dividend_sustainability(
+            multi_year_summary, events_by_year, shares_by_year, debt_by_year,
+        ),
+        "operating_stability": compute_operating_stability(
+            multi_year_summary, debt_by_year,
+        ),
+    }

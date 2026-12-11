@@ -114,7 +114,7 @@ def test_dividend_agent_reads_from_db():
     # (dividend skill imports src.graph.state which loads src.graph.__init__,
     # which imports graph.py which imports src.agents.analysis back).
     import src.graph  # noqa: F401
-    from src.skills.dividend.tools import (
+    from src.skills.dividend.dividend_tools import (
         get_dividend_stats_with_fallback,
     )
 

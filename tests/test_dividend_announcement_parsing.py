@@ -206,7 +206,7 @@ def _write_minimal_pdf(path, text):
 
 def test_sum_dividend_prefers_total_over_reconstruction():
     """有 cash_dividend_total 时用它,不再用「每10股 × 股本」反推。"""
-    from src.skills.dividend.tools import _sum_dividend_from_events
+    from src.skills.dividend.dividend_tools import _sum_dividend_from_events
 
     events = [{
         "event_type": "cash_dividend",
@@ -221,7 +221,7 @@ def test_sum_dividend_prefers_total_over_reconstruction():
 
 def test_sum_dividend_falls_back_to_reconstruction():
     """无 cash_dividend_total(老数据)→ 回退到「每10股 × 股本」反推。"""
-    from src.skills.dividend.tools import _sum_dividend_from_events
+    from src.skills.dividend.dividend_tools import _sum_dividend_from_events
 
     events = [{
         "event_type": "cash_dividend",
@@ -234,7 +234,7 @@ def test_sum_dividend_falls_back_to_reconstruction():
 
 def test_sum_dividend_sums_annual_and_interim():
     """年度 + 半年度相加(用户选定口径)。"""
-    from src.skills.dividend.tools import _sum_dividend_from_events
+    from src.skills.dividend.dividend_tools import _sum_dividend_from_events
 
     events = [
         {"event_type": "cash_dividend", "cash_per_10_shares": 12.729896,

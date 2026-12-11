@@ -7,7 +7,7 @@ import pytest
 from langchain_core.runnables import RunnableLambda
 
 from src.db.db_connector import get_db
-from src.skills.dividend.skill import run as dividend_run
+from src.skills.dividend.dividend_skill import run as dividend_run
 from src.tools.skill_result_writer import (
     _extract_rating,
     _extract_summary,

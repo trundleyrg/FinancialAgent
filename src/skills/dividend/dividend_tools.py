@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import logging
-import re
-from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
@@ -82,7 +80,15 @@ def _compute_dividend_stability_years(
     """从 capital_change_events 推算截至 current_year 的连续分红年数。
 
     算法：从 current_year 往前逐 year 查找 cash_dividend 事件，只要该年
-    有任意一笔 cash_per_10_shares > 0 的事件，年数 +1；遇到首断则停止。
+    有任意一笔**实际派了现金**的事件，年数 +1；遇到首断则停止。
+
+    「实际派了现金」的判定：`cash_per_10_shares > 0` **或**
+    `cash_dividend_total > 0`。
+
+    为什么两个条件都要：巨潮公告解析偶尔抽不到「每 10 股派 X 元」而留下
+    0（实测 000423 2022：cash_per_10_shares = 0，但 cash_dividend_total =
+    7.59 亿，确实派了钱）。只看 per-10 会把这种年份误判成断档 ——
+    实测让 000423 2024 的连续分红年限从 10 年缩成 2 年。
     """
     try:
         conn = get_db()._duckdb_conn
@@ -98,8 +104,10 @@ def _compute_dividend_stability_years(
               AND report_year = ?
               AND report_period = ?
               AND event_type = 'cash_dividend'
-              AND cash_per_10_shares IS NOT NULL
-              AND cash_per_10_shares > 0
+              AND (
+                    (cash_per_10_shares IS NOT NULL AND cash_per_10_shares > 0)
+                 OR (cash_dividend_total IS NOT NULL AND cash_dividend_total > 0)
+              )
             """,
             [stock_code, year, period],
         ).fetchone()
@@ -761,7 +769,7 @@ def extract_dividend_info(
         "cash_dividend_paid": cash_dividend_paid,
         "payout_ratio": round(payout_ratio, 2),       # 分红率(%)
         "fcf_coverage": round(fcf_coverage, 2),       # 自由现金流对分红覆盖倍数
-        "cash_flow_coverage": round(fcf_coverage, 2), # 同上别名:build_dividend_markdown 用此 key
+        "cash_flow_coverage": round(fcf_coverage, 2), # 同上别名:build_dividend_report 用此 key
         "payout_source": payout_source,               # 'capital_change_events' / 'cash_flow'
         "dividend_yield": dividend_yield,             # 股息率(%) — code 算,缺数据时 None
     }
@@ -1166,7 +1174,7 @@ def render_dividend_trend_chart(
             缺失年份该指标为 None,subplot 自然跳过。
 
     Args:
-        multi_year_summary: 与 skill.py 里的 multi_year_summary 同形
+        multi_year_summary: 与 dividend_skill.py 里的 multi_year_summary 同形
             {year_str: {"operating_revenue": float|None, "net_profit": float|None,
                          "cash_for_dividend_and_interest": float|None, ...}}
         output_path: PNG 写入路径。
@@ -1334,359 +1342,3 @@ def _df_to_markdown_table(df: pd.DataFrame) -> str:
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
-
-def build_dividend_markdown(
-    result: Dict[str, Any],
-    *,
-    chart_path: Optional[str] = None,
-    table: Optional[pd.DataFrame] = None,
-    company_name: Optional[str] = None,
-    stock_code: Optional[str] = None,
-    report_year: Optional[int] = None,
-    report_period: Optional[str] = None,
-    payout_ratio_override: Optional[float] = None,
-    dividend_yield_override: Optional[float] = None,
-    interest_debt_ratio_override: Optional[float] = None,
-    interest_bearing_debt_override: Optional[float] = None,
-    debt_chart_path: Optional[str] = None,
-    debt_table: Optional[pd.DataFrame] = None,
-    trend_years: Optional[int] = None,
-    target_returns_table: Optional[List[Dict[str, Any]]] = None,
-    target_returns_current_price: Optional[float] = None,
-    target_returns_current_price_source: Optional[str] = None,
-    target_returns_current_price_date: Optional[str] = None,
-    quarterly_chart_path: Optional[str] = None,
-    quarterly_table: Optional[pd.DataFrame] = None,
-    quarterly_section_title: Optional[str] = None,
-) -> str:
-    """把 dividend skill 的 LLM 结果 + 趋势图 + 趋势表渲染成自包含 markdown 报告。
-
-    章节顺序固定(图在上、表格在下):
-    1. 标题 + 元数据
-    2. 一、关键指标趋势:图(若有) + 多年趋势表(若有)
-       └ 子节「近两年季报收入变化」(有季报数据时):图 + 表 + 口径说明
-    3. 二、关键指标:股息率 / 分红率 / 连续分红年限 / 现金流覆盖(详见表后「指标解释」)
-    4. 三-五、盈利能力 / 偿债能力 / 估值(子表)
-    5. 六、风险因素(列表)
-
-    注:不再生成「投资评级与理由」段;评级与推理文本由调用方自行处置
-    (skill_analysis_results 表已持久化)。
-
-    Args:
-        result: LLM 输出的 dict,字段参见 src/skills/dividend/SKILL.md。
-            顶层: dividend_yield / payout_ratio / dividend_stability_years /
-            cash_flow_coverage / financial_health_score / investment_rating /
-            reasoning / risk_factors;
-            嵌套: profitability {gross_margin, net_margin, roe},
-            solvency {debt_to_asset}, valuation {pe_ratio, pb_ratio}。
-        chart_path: 嵌入 markdown 的图路径(通常是相对 markdown 文件目录的相对路径,
-            例 "charts/dividend_trend_2024.png");None 时跳过一、图。
-        table: 多年趋势 DataFrame(由 build_trend_table 生成);
-               None 或空 DataFrame 时跳过一、表。
-        company_name / stock_code / report_year / report_period: 用于标题与元数据;
-            缺省时回落到 "未知xxx"。
-        payout_ratio_override: 用 skill 算的(events 表口径)分红率覆盖 LLM 输出。
-            缺省时用 ``result.get("payout_ratio")``;典型用法:skill.py 把自己算的
-            payout_ratio 传进来,避免 LLM 估算出偏差。
-        quarterly_chart_path: 近两年季报营收图的相对路径(相对 markdown 目录)。
-        quarterly_table: 近两年季报营收宽表(DataFrame,index=报告期)。
-            与 quarterly_chart_path 至少给一个;都给 None 时不渲染该子节
-            (「一、关键指标趋势」下的「近两年季报收入变化」)。
-
-    Returns:
-        完整 markdown 字符串(UTF-8,LF 换行)。
-    """
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    # 1. 标题 + 元数据
-    title = f"# 红利股分析报告 - {company_name or '未知公司'}"
-    if stock_code:
-        title += f" ({stock_code})"
-    if report_year is not None:
-        title += f" {report_year}年报"
-
-    header_lines: list[str] = [title, ""]
-    header_lines.append(f"> 生成时间: {timestamp}")
-    if report_year is not None:
-        header_lines.append(
-            f"> 报告期: {report_year}年 {report_period or '未知'}"
-        )
-    header_lines += ["", "---", ""]
-
-    # 2. 一、关键指标趋势(图 + 表)
-    trend_lines: list[str] = ["## 一、关键指标趋势", ""]
-    if chart_path:
-        alt = f"{company_name or '公司'} 红利股关键指标趋势"
-        trend_lines.append(f"![{alt}]({chart_path})")
-        trend_lines.append("")
-    if table is not None and not table.empty:
-        trend_lines.append(_df_to_markdown_table(table))
-        trend_lines.append("")
-        # 口径注释:分红率 = 现金分红 / 归母净利润,送转股未折算进比率,
-        # 防止投资者误读(纯派现股票 100% 准确,送转股票偏低)。
-        trend_lines.append(
-            "> **口径说明**:分红率(%) = 现金分红总额 / 归母净利润 × 100。"
-            "送转股(10送X / 10转X)未折算进比率,"
-            "详见「拆股情况」列。"
-        )
-        trend_lines.append("")
-    if not chart_path and (table is None or table.empty):
-        trend_lines.append("*（趋势图/表数据缺失）*")
-        trend_lines.append("")
-
-    # 1b. 近两年季报收入变化(子节,放在趋势表之下)
-    # 有季报数据时才渲染;没有则整块跳过(向后兼容)。
-    if quarterly_chart_path or (quarterly_table is not None and not quarterly_table.empty):
-        trend_lines.append(
-            f"### {quarterly_section_title or '近两年季报收入变化'}"
-        )
-        trend_lines.append("")
-        if quarterly_chart_path:
-            # alt 文本与 section 标题保持一致(标题按实际年份数动态生成,
-            # 只有一年数据时不该写"近两年")
-            alt = f"{company_name or '公司'} {quarterly_section_title or '近两年季报收入变化'}"
-            trend_lines.append(f"![{alt}]({quarterly_chart_path})")
-            trend_lines.append("")
-        if quarterly_table is not None and not quarterly_table.empty:
-            trend_lines.append(_df_to_markdown_table(quarterly_table))
-            trend_lines.append("")
-            trend_lines.append(
-                "> **口径说明**:取季报「主要会计数据」表的**本报告期**列 —— "
-                "Q1 为 1-3 月(单季),H1 为 1-6 月(半年累计),"
-                "Q3 为 7-9 月(单季)。三者窗口不同,横向比较请先看「覆盖窗口」列。"
-            )
-            trend_lines.append("")
-    trend_lines += ["---", ""]
-
-    # 3. 二、关键指标
-    # 分红率优先用 skill 算的(events 口径,无利息污染),回落到 LLM 输出
-    payout_value = (
-        payout_ratio_override
-        if payout_ratio_override is not None
-        else result.get("payout_ratio")
-    )
-    yield_value = (
-        dividend_yield_override
-        if dividend_yield_override is not None
-        else result.get("dividend_yield")
-    )
-    interest_debt_ratio_value = (
-        interest_debt_ratio_override
-        if interest_debt_ratio_override is not None
-        else result.get("interest_debt_ratio")
-    )
-    interest_bearing_value = (
-        interest_bearing_debt_override
-        if interest_bearing_debt_override is not None
-        else result.get("interest_bearing_debt")
-    )
-    key_rows = [
-        ("股息率(%)", yield_value),
-        ("分红率(%)", payout_value),
-        ("连续分红年限(年)", result.get("dividend_stability_years")),
-        ("自由现金流对分红覆盖率(倍)", result.get("cash_flow_coverage")),
-        ("有息负债(亿元)", interest_bearing_value),
-        ("有息负债占比(%)", interest_debt_ratio_value),
-    ]
-    key_lines = ["## 二、关键指标", ""]
-    key_lines.append("| 指标 | 数值 |")
-    key_lines.append("|------|------|")
-    for name, value in key_rows:
-        key_lines.append(f"| {name} | {_md_format_value(value)} |")
-
-    # 数据范围 / 口径说明(写在表前一行,提示读者「连续分红年限」
-    # 等长期口径仅基于近 N 年数据,实际可能更久)。
-    if trend_years:
-        key_lines.append("")
-        key_lines.append(
-            f"> **数据范围**:本报告基于近 **{trend_years} 年** 报告期数据计算。"
-            "「连续分红年限」等长期口径指标在该窗口内统计,"
-            "真实年限可能长于此(取决于历史数据回溯深度)。"
-        )
-
-    # 关键指标「指标解释」段(给读者每个指标的口径),便于无需查 SKILL.md
-    # 也能复核数字。
-    key_lines += ["", "### 指标解释", ""]
-    key_lines.extend([
-        "- **股息率**(%) = 每股分红 ÷ 当前股价 × 100。股价取自 "
-        "`stock_daily_price` 最近一日收盘价(前复权)。",
-        "- **分红率**(%) = 现金分红总额 ÷ 归母净利润 × 100。"
-        "口径见一、趋势表下方说明。",
-        "- **连续分红年限**(年) = `trend_years` 窗口内连续有 "
-        "`cash_dividend` 事件的年数;实际年限未做早期回溯。",
-        "- **自由现金流对分红覆盖率**(倍) = 自由现金流 ÷ 现金分红总额。"
-        "覆盖率 ≥ 1 表示分红由经营现金流支撑。",
-        "- **有息负债**(亿元) = 短期借款 + 长期借款 + 应付债券 "
-        "+ 一年内到期非流动负债 + 租赁负债 + 应付利息。",
-        "- **有息负债占比**(%) = 有息负债 ÷ 总负债 × 100。",
-    ])
-
-    key_lines += ["", "---", ""]
-
-    # 4. 三-五、子能力指标
-    profit = result.get("profitability") or {}
-    solv = result.get("solvency") or {}
-    val = result.get("valuation") or {}
-
-    sub_sections: list[tuple[str, list[tuple[str, Any]]]] = [
-        ("## 三、盈利能力", [
-            ("毛利率(%)", profit.get("gross_margin")),
-            ("净利率(%)", profit.get("net_margin")),
-            ("ROE(%)", profit.get("roe")),
-        ]),
-        ("## 四、偿债能力", [
-            ("资产负债率(%)", solv.get("debt_to_asset")),
-        ]),
-        ("## 五、估值", [
-            ("市盈率(倍)", val.get("pe_ratio")),
-            ("市净率(倍)", val.get("pb_ratio")),
-        ]),
-    ]
-    # 估值分位:有 pe_percentile / pb_percentile 时追加「历史分位(近 N 天)」
-    # 与「历史区间」两行,回答「现在贵不贵」。分位低 = 相对历史便宜。
-    pe_pct = val.get("pe_percentile")
-    pb_pct = val.get("pb_percentile")
-    pe_rng = val.get("pe_range") or ()
-    pb_rng = val.get("pb_range") or ()
-    if pe_pct is not None and len(pe_rng) >= 2:
-        sub_sections[2][1].append((
-            f"PE 历史分位(%)",
-            round(pe_pct, 1),
-        ))
-        sub_sections[2][1].append((
-            "PE 历史区间(倍)",
-            f"{pe_rng[0]:.2f} ~ {pe_rng[1]:.2f}",
-        ))
-    if pb_pct is not None and len(pb_rng) >= 2:
-        sub_sections[2][1].append((
-            f"PB 历史分位(%)",
-            round(pb_pct, 1),
-        ))
-        sub_sections[2][1].append((
-            "PB 历史区间(倍)",
-            f"{pb_rng[0]:.2f} ~ {pb_rng[1]:.2f}",
-        ))
-    samples = val.get("valuation_samples")
-    if samples and (pe_pct is not None or pb_pct is not None):
-        sub_sections[2][1].append(("估值样本(交易日)", int(samples)))
-
-    sub_lines: list[str] = []
-    for heading, rows in sub_sections:
-        sub_lines += [heading, "", "| 指标 | 数值 |", "|------|------|"]
-        for name, value in rows:
-            sub_lines.append(f"| {name} | {_md_format_value(value)} |")
-        if heading.startswith("## 五、估值") and (pe_pct is not None or pb_pct is not None):
-            sub_lines.append("")
-            sub_lines.append(
-                "> **口径说明**:历史分位(%) = 当前值在近 "
-                f"{samples or 'N'} 个交易日中不超过它的比例。"
-                "分位越低表示相对历史越便宜(PE < 30% 分位 = 比七成时间便宜)。"
-            )
-        sub_lines.append("")
-    sub_lines += ["---", ""]
-
-    # 5. 六、风险因素
-    risk_lines = ["## 六、风险因素", ""]
-    risks = result.get("risk_factors")
-    if isinstance(risks, list) and risks:
-        for r in risks:
-            risk_lines.append(f"- {_md_escape_cell(r)}")
-    else:
-        risk_lines.append("- 暂无")
-    risk_lines += ["", "---", ""]
-
-    # 5b. 七、目标股息率 → 反推市值(用户提交历史代码变更阶段新增)。
-    # 表格列:股息率 / 对应市值(亿元) / 对应价格(元/股)。
-    # 输入行 list[dict]:每 dict 含 dividend_yield_pct / implied_price / implied_market_cap_yi。
-    # target_returns_current_price 可选,展示「当前价格」基线行,
-    # 让读者一眼看出当前股价位于 3%/5% 反推价之间的位置。
-    target_lines: list[str] = []
-    if target_returns_table:
-        target_lines = [
-            "## 七、目标股息率 → 反推市值",
-            "",
-            "若要达到以下股息率,公司市值 / 股价需达(根据当期年报派息 + 当期总股本反推):",
-            "",
-            "| 股息率 | 对应市值(亿元) | 对应价格(元/股) |",
-            "|------|------|------|",
-        ]
-        for r in target_returns_table:
-            try:
-                y = float(r.get("dividend_yield_pct"))
-                cap = float(r.get("implied_market_cap_yi"))
-                price = float(r.get("implied_price"))
-            except (TypeError, ValueError):
-                continue
-            target_lines.append(
-                f"| {y:.2f} | {cap:.2f} | {price:.2f} |"
-            )
-        if target_returns_current_price is not None and target_returns_current_price > 0:
-            # 表格只放数字,来源与取价日期放下方「计算口径」备注里,避免表格过宽
-            target_lines.append(
-                f"| **当前价格** | **—** | **{target_returns_current_price:.2f}** |"
-            )
-        target_lines.append("")
-        price_src = target_returns_current_price_source or "stock_market_snapshot"
-        price_date = target_returns_current_price_date or "最近交易日"
-        target_lines.append(
-            "> **计算口径**:"
-            "implied_price = (年报派息 / 10) × 100 ÷ 目标股息率;"
-            "implied_market_cap = 总股本 × implied_price。"
-            "总股本取 `share_structure` 最新值;"
-            "派息取 `capital_change_events` 中 cash_dividend 事件的 `cash_per_10_shares`。"
-            f"当前价格取自 `{price_src}` 表 {price_date} 的收盘价(前复权)。"
-        )
-        target_lines += ["", "---", ""]
-
-    # 负债结构独立 section(图 + 表),与分红率表格分开展示
-    # 若提供 debt_chart_path/debt_table 才会出现,否则不显示该 section
-    debt_lines: list[str] = []
-    if debt_chart_path or (debt_table is not None and not debt_table.empty):
-        debt_lines = ["## 二、负债结构(有息 vs 无息)", ""]
-        if debt_chart_path:
-            alt = f"{company_name or '公司'} 负债结构"
-            debt_lines.append(f"![{alt}]({debt_chart_path})")
-            debt_lines.append("")
-        if debt_table is not None and not debt_table.empty:
-            debt_lines.append(_df_to_markdown_table(debt_table))
-            debt_lines.append("")
-            debt_lines.append(
-                "> **口径说明**:有息负债 = 短期借款 + 长期借款 + 应付债券 + "
-                "一年内到期的非流动负债 + 租赁负债 + 应付利息。"
-                "无息负债 = total_liabilities − 有息(以经营性应付为主)。"
-            )
-            debt_lines.append("")
-        debt_lines += ["---", ""]
-        # 负债结构占用「二」位置,后续 section 二-六 编号 → 三-七
-        # 替换下游 section 的中文数字
-        key_lines = _renumber_section(key_lines, offset=1)
-        sub_lines = _renumber_section(sub_lines, offset=1)
-        risk_lines = _renumber_section(risk_lines, offset=1)
-        target_lines = _renumber_section(target_lines, offset=1)
-
-    return "\n".join(
-        header_lines + trend_lines + debt_lines + key_lines + sub_lines +
-        risk_lines + target_lines,
-    )
-
-
-def _renumber_section(lines: list[str], offset: int) -> list[str]:
-    """把 list 里的 `## X、` 标题中的中文数字 X 加上 offset。
-
-    例:[ "## 二、关键指标", "## 三、盈利能力" ] + offset=1
-        → [ "## 三、关键指标", "## 四、盈利能力" ]
-    """
-    if offset == 0:
-        return lines
-    chinese_nums = "一二三四五六七八九十"
-    out: list[str] = []
-    for line in lines:
-        m = re.match(r"^## ([一二三四五六七八九十])、(.*)$", line)
-        if m:
-            ch, rest = m.group(1), m.group(2)
-            idx = chinese_nums.index(ch)
-            new_idx = idx + offset
-            if 0 <= new_idx < len(chinese_nums):
-                line = f"## {chinese_nums[new_idx]}、{rest}"
-        out.append(line)
-    return out

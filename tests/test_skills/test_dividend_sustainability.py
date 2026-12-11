@@ -1,0 +1,492 @@
+"""dividend skill 持续性 / 稳定性指标(sustainability.py)单元测试。"""
+import pytest
+
+from src.skills.dividend.dividend_sustainability import (
+    compute_dividend_sustainability,
+    compute_operating_stability,
+    compute_sustainability,
+)
+
+SHARES = 6.4e8  # 6.4 亿股,各年相同
+
+
+def _summary() -> dict:
+    """2020-2024 五年三表摘要(单位:元)。"""
+    return {
+        "2020": {
+            "operating_revenue": 34.0e8, "operating_costs": 20.0e8,
+            "net_profit": 0.4e8, "operating_profit": 1.0e8,
+            "financial_expenses": 0.1e8,
+            "net_cash_from_operations": 3.0e8, "cash_for_fixed_assets": 1.0e8,
+            "net_cash_from_financing": -1.0e8,
+            "cash_for_dividend_and_interest": 9.9e8,  # 干扰值:不应被采用
+            "total_assets": 100.0e8, "total_liabilities": 25.0e8,
+            "total_equity_parent": 60.0e8, "monetary_funds": 20.0e8,
+        },
+        "2021": {
+            "operating_revenue": 38.0e8, "operating_costs": 21.0e8,
+            "net_profit": 4.4e8, "operating_profit": 5.0e8,
+            "financial_expenses": 0.1e8,
+            "net_cash_from_operations": 6.0e8, "cash_for_fixed_assets": 1.0e8,
+            "net_cash_from_financing": -2.0e8,
+            "cash_for_dividend_and_interest": 9.9e8,
+            "total_assets": 110.0e8, "total_liabilities": 26.0e8,
+            "total_equity_parent": 65.0e8, "monetary_funds": 25.0e8,
+        },
+        "2022": {
+            "operating_revenue": 40.0e8, "operating_costs": 22.0e8,
+            "net_profit": 7.8e8, "operating_profit": 8.0e8,
+            "financial_expenses": 0.2e8,
+            "net_cash_from_operations": 10.0e8, "cash_for_fixed_assets": 1.5e8,
+            "net_cash_from_financing": -3.0e8,
+            "cash_for_dividend_and_interest": 9.9e8,
+            "total_assets": 120.0e8, "total_liabilities": 27.0e8,
+            "total_equity_parent": 70.0e8, "monetary_funds": 30.0e8,
+        },
+        "2023": {
+            "operating_revenue": 47.0e8, "operating_costs": 25.0e8,
+            "net_profit": 11.5e8, "operating_profit": 12.0e8,
+            "financial_expenses": 0.2e8,
+            "net_cash_from_operations": 14.0e8, "cash_for_fixed_assets": 2.0e8,
+            "net_cash_from_financing": -4.0e8,
+            "cash_for_dividend_and_interest": 9.9e8,
+            "total_assets": 130.0e8, "total_liabilities": 28.0e8,
+            "total_equity_parent": 80.0e8, "monetary_funds": 35.0e8,
+        },
+        "2024": {
+            "operating_revenue": 59.0e8, "operating_costs": 30.0e8,
+            "net_profit": 15.5e8, "operating_profit": 16.0e8,
+            "financial_expenses": 0.3e8,
+            "net_cash_from_operations": 20.0e8, "cash_for_fixed_assets": 2.0e8,
+            "net_cash_from_financing": -5.0e8,
+            "cash_for_dividend_and_interest": 9.9e8,
+            "total_assets": 140.0e8, "total_liabilities": 30.0e8,
+            "total_equity_parent": 90.0e8, "monetary_funds": 40.0e8,
+        },
+    }
+
+
+def _events() -> dict:
+    """每年一笔现金分红(每 10 股派息,元)。2023 额外有一笔中期分配。"""
+    return {
+        "2020": [{"event_type": "cash_dividend", "cash_per_10_shares": 3.0,
+                  "dividend_kind": "annual"}],
+        "2021": [{"event_type": "cash_dividend", "cash_per_10_shares": 6.6,
+                  "dividend_kind": "annual"}],
+        "2022": [{"event_type": "cash_dividend", "cash_per_10_shares": 12.0,
+                  "dividend_kind": "annual"}],
+        "2023": [
+            {"event_type": "cash_dividend", "cash_per_10_shares": 6.0,
+             "dividend_kind": "interim"},
+            {"event_type": "cash_dividend", "cash_per_10_shares": 12.0,
+             "dividend_kind": "annual"},
+        ],
+        "2024": [{"event_type": "combination", "cash_per_10_shares": 24.0,
+                  "bonus_shares_per_10": 2.0, "capitalized_shares_per_10": 1.0,
+                  "dividend_kind": "annual"}],
+    }
+
+
+def _shares() -> dict:
+    return {y: SHARES for y in ("2020", "2021", "2022", "2023", "2024")}
+
+
+def _debt() -> dict:
+    """合并资产负债表:只有 2024 有短期借款。"""
+    return {
+        "2020": {"total_liabilities": 25.0e8},
+        "2021": {"total_liabilities": 26.0e8},
+        "2022": {"total_liabilities": 27.0e8},
+        "2023": {"total_liabilities": 28.0e8},
+        "2024": {"total_liabilities": 30.0e8, "short_term_borrowings": 1.0e8},
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 分红持续性
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def test_dividend_continuity_all_years():
+    res = compute_dividend_sustainability(_summary(), _events(), _shares(), _debt())
+    s = res["summary"]
+    assert s["dividend_years"] == 5
+    assert s["gap_years"] == []
+    assert s["consecutive_years_in_window"] == 5
+    assert s["interim_dividend_years"] == ["2023"]
+    # DPS: 0.3 → 2.4,CAGR = 8^(1/4) - 1 ≈ 68.18%
+    assert s["dps_cagr_pct"] == pytest.approx(68.18, abs=0.01)
+    assert s["dps_cut_years"] == []
+
+
+def test_dividend_gap_breaks_consecutive_years():
+    """2022 断档 → 连续年限从最新年往前数到 2023 为止。"""
+    events = _events()
+    events["2022"] = []
+    summary = _summary()
+    # 现金流量表的「分配股利/偿付利息」也清掉,否则会被当成有分红的估算值
+    summary["2022"]["cash_for_dividend_and_interest"] = None
+    res = compute_dividend_sustainability(summary, events, _shares(), _debt())
+    s = res["summary"]
+    assert s["dividend_years"] == 4
+    assert s["gap_years"] == ["2022"]
+    assert s["consecutive_years_in_window"] == 2
+
+
+def test_dividend_dps_cut_years_detected():
+    """2023 每股分红从 1.2 降到 1.0 → 记为下调年份。"""
+    events = _events()
+    events["2023"] = [{"event_type": "cash_dividend", "cash_per_10_shares": 10.0}]
+    res = compute_dividend_sustainability(_summary(), events, _shares(), _debt())
+    assert res["summary"]["dps_cut_years"] == ["2023"]
+
+
+def test_dividend_source_prefers_events_over_cash_flow():
+    """有 events 时分红总额走 events,不走现金流量表(含利息的干扰值)。"""
+    res = compute_dividend_sustainability(_summary(), _events(), _shares(), _debt())
+    row2020 = next(r for r in res["by_year"] if r["年份"] == "2020")
+    # 3.0 / 10 × 6.4 亿股 = 1.92 亿
+    assert row2020["分红总额(亿元)"] == pytest.approx(1.92)
+    assert res["summary"]["dividend_source_by_year"]["2020"] == "capital_change_events"
+
+
+def test_dividend_source_falls_back_to_cash_flow():
+    """某年没有 events → 退到现金流量表字段,source 标明是估算。"""
+    events = _events()
+    events["2021"] = []
+    res = compute_dividend_sustainability(_summary(), events, _shares(), _debt())
+    row2021 = next(r for r in res["by_year"] if r["年份"] == "2021")
+    assert row2021["分红总额(亿元)"] == pytest.approx(9.9)
+    assert res["summary"]["dividend_source_by_year"]["2021"] == "cash_flow"
+
+
+def test_payout_ratio_over_100_and_mean():
+    res = compute_dividend_sustainability(_summary(), _events(), _shares(), _debt())
+    s = res["summary"]
+    # 2020: 1.92 / 0.4 = 480%;2023: 11.52 / 11.5 = 100.17%
+    assert s["payout_over_100_years"] == ["2020", "2023"]
+    assert s["payout_ratio_max_pct"] == pytest.approx(480.0)
+    assert s["payout_ratio_min_pct"] == pytest.approx(96.0)
+    assert s["payout_ratio_mean_pct"] == pytest.approx(174.75, abs=0.01)
+
+
+def test_payout_ratio_none_when_loss_year():
+    """亏损年份仍分红 → 分红率无意义(None),单独记入 payout_with_loss_years。"""
+    summary = _summary()
+    summary["2021"]["net_profit"] = -1.0e8
+    res = compute_dividend_sustainability(summary, _events(), _shares(), _debt())
+    row = next(r for r in res["by_year"] if r["年份"] == "2021")
+    assert row["分红率(%)"] is None
+    assert res["summary"]["payout_with_loss_years"] == ["2021"]
+
+
+def test_coverage_ratios_and_minimums():
+    res = compute_dividend_sustainability(_summary(), _events(), _shares(), _debt())
+    row2020 = next(r for r in res["by_year"] if r["年份"] == "2020")
+    # OCF 3.0 亿 / 分红 1.92 亿 = 1.5625;FCF (3.0-1.0) / 1.92 = 1.0417
+    assert row2020["经营现金流覆盖(倍)"] == pytest.approx(1.56, abs=0.01)
+    assert row2020["自由现金流覆盖(倍)"] == pytest.approx(1.04, abs=0.01)
+    # 货币资金 20 亿 / 分红 1.92 亿 = 10.42
+    assert row2020["货币资金/分红(倍)"] == pytest.approx(10.42, abs=0.01)
+    s = res["summary"]
+    # 全窗口最小值:OCF 覆盖最小在 2023(14 / 11.52 = 1.22)
+    assert s["ocf_coverage_min"] == pytest.approx(1.22, abs=0.01)
+    # FCF 覆盖最小在 2020 / 2023(2.0 / 1.92、12 / 11.52 都是 1.04)
+    assert s["fcf_coverage_min"] == pytest.approx(1.04, abs=0.01)
+    assert s["ocf_coverage_below_1_years"] == []
+    assert s["fcf_coverage_below_1_years"] == []
+
+
+def test_coverage_below_one_years_listed():
+    """经营现金流不够覆盖分红 → 记入 below_1 列表。"""
+    summary = _summary()
+    summary["2022"]["net_cash_from_operations"] = 2.0e8  # 分红 7.68 亿
+    res = compute_dividend_sustainability(summary, _events(), _shares(), _debt())
+    assert res["summary"]["ocf_coverage_below_1_years"] == ["2022"]
+    assert res["summary"]["fcf_coverage_below_1_years"] == ["2022"]
+
+
+def test_fcf_none_when_capex_missing():
+    """capex 缺失 → FCF / FCF 覆盖为 None(不当成 0,避免高估)。"""
+    summary = _summary()
+    summary["2024"]["cash_for_fixed_assets"] = None
+    res = compute_dividend_sustainability(summary, _events(), _shares(), _debt())
+    row = next(r for r in res["by_year"] if r["年份"] == "2024")
+    assert row["自由现金流覆盖(倍)"] is None
+    assert row["经营现金流覆盖(倍)"] is not None
+
+
+def test_borrowing_to_pay_dividend_years():
+    """筹资净流入 + FCF 覆盖 < 1 → 借钱分红嫌疑。"""
+    summary = _summary()
+    summary["2022"]["net_cash_from_financing"] = 3.0e8  # 净流入
+    summary["2022"]["net_cash_from_operations"] = 2.0e8  # FCF = 0.5 亿 < 分红 7.68 亿
+    res = compute_dividend_sustainability(summary, _events(), _shares(), _debt())
+    assert res["summary"]["borrowing_to_pay_dividend_years"] == ["2022"]
+
+
+def test_interest_debt_change_by_year():
+    """有息负债变动(亿元):2024 从 0 增到 1 亿。"""
+    res = compute_dividend_sustainability(_summary(), _events(), _shares(), _debt())
+    chg = res["summary"]["interest_debt_change_yi_by_year"]
+    assert chg["2020"] is None  # 首年无上年
+    assert chg["2021"] == pytest.approx(0.0)
+    assert chg["2024"] == pytest.approx(1.0)
+
+
+def test_split_and_share_change():
+    res = compute_dividend_sustainability(_summary(), _events(), _shares(), _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    assert rows["2024"]["拆股情况"] == "10送2转1"
+    assert rows["2023"]["拆股情况"] == "无"
+    # 股本各年不变 → 变动率 0
+    assert res["summary"]["share_change_pct_by_year"]["2024"] == pytest.approx(0.0)
+
+
+def test_dividend_sustainability_empty_input():
+    res = compute_dividend_sustainability({})
+    assert res["by_year"] == []
+    s = res["summary"]
+    assert s["dividend_years"] == 0
+    assert s["gap_years"] == []
+    assert s["consecutive_years_in_window"] == 0
+    assert s["payout_ratio_mean_pct"] is None
+    assert s["fcf_coverage_min"] is None
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 经营稳定性
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def test_operating_growth_metrics():
+    res = compute_operating_stability(_summary(), _debt())
+    s = res["summary"]
+    assert s["revenue_cagr_pct"] == pytest.approx(14.78, abs=0.01)
+    assert s["revenue_negative_growth_years"] == []
+    # 归母净利 0.4 → 15.5 亿,4 年 CAGR ≈ 149.5%(低基数,解读需谨慎)
+    assert s["net_profit_cagr_pct"] == pytest.approx(149.5, abs=0.05)
+    assert s["net_profit_negative_growth_years"] == []
+    assert s["net_profit_loss_years"] == []
+    # YoY 波动(总体标准差)应 > 0
+    assert s["revenue_yoy_std_pct"] > 0
+
+
+def test_operating_negative_growth_and_loss_years():
+    summary = _summary()
+    summary["2022"]["operating_revenue"] = 36.0e8   # 比 2021 的 38 亿低
+    summary["2022"]["net_profit"] = -1.0e8          # 亏损
+    res = compute_operating_stability(summary, _debt())
+    s = res["summary"]
+    assert s["revenue_negative_growth_years"] == ["2022"]
+    assert s["net_profit_loss_years"] == ["2022"]
+    # 亏损年份的净利 YoY:上年为正、本年为负 → 仍可算(负增长)
+    assert "2022" in s["net_profit_negative_growth_years"]
+
+
+def test_operating_margins_and_roe():
+    res = compute_operating_stability(_summary(), _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    # 2020 毛利率 = (34-20)/34 = 41.18%
+    assert rows["2020"]["毛利率(%)"] == pytest.approx(41.18, abs=0.01)
+    # 2020 净利率 = 0.4/34 = 1.18%
+    assert rows["2020"]["净利率(%)"] == pytest.approx(1.18, abs=0.01)
+    # 2024 ROE = 15.5/90 = 17.22%
+    assert rows["2024"]["ROE(%)"] == pytest.approx(17.22, abs=0.01)
+    s = res["summary"]
+    assert s["gross_margin_min_pct"] == pytest.approx(41.18, abs=0.01)
+    assert s["roe_min_pct"] == pytest.approx(0.67, abs=0.01)
+    assert s["gross_margin_std_pct"] > 0
+
+
+def test_operating_cash_flow_quality():
+    res = compute_operating_stability(_summary(), _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    # 2024 净现比 = 20 / 15.5 = 1.29
+    assert rows["2024"]["净现比(倍)"] == pytest.approx(1.29, abs=0.01)
+    # 2020 自由现金流 = 3.0 - 1.0 = 2.0 亿
+    assert rows["2020"]["自由现金流(亿元)"] == pytest.approx(2.0)
+    # 2020 资本开支/营收 = 1/34 = 2.94%
+    assert rows["2020"]["资本开支/营收(%)"] == pytest.approx(2.94, abs=0.01)
+    s = res["summary"]
+    assert s["ocf_negative_years"] == []
+    assert s["fcf_negative_years"] == []
+    assert s["ocf_to_net_profit_below_1_years"] == []
+
+
+def test_operating_ocf_to_net_profit_none_on_loss():
+    summary = _summary()
+    summary["2021"]["net_profit"] = -1.0e8
+    res = compute_operating_stability(summary, _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    assert rows["2021"]["净现比(倍)"] is None
+
+
+def test_operating_solvency_metrics():
+    res = compute_operating_stability(_summary(), _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    # 2024:负债 30 亿 / 资产 140 亿 = 21.43%
+    assert rows["2024"]["资产负债率(%)"] == pytest.approx(21.43, abs=0.01)
+    # 2024:有息负债 1 亿,占总负债 3.33%
+    assert rows["2024"]["有息负债(亿元)"] == pytest.approx(1.0)
+    assert rows["2024"]["有息占比(%)"] == pytest.approx(3.33, abs=0.01)
+    # 2024:货币资金 40 亿 / 有息负债 1 亿 = 40 倍
+    assert rows["2024"]["货币资金/有息负债(倍)"] == pytest.approx(40.0)
+    # 2023:没有有息负债 → 现金覆盖倍数无意义
+    assert rows["2023"]["货币资金/有息负债(倍)"] is None
+    # 2024 利息保障 = (16 + 0.3) / 0.3 = 54.33
+    assert rows["2024"]["利息保障倍数(倍)"] == pytest.approx(54.33, abs=0.01)
+    s = res["summary"]
+    assert s["interest_debt_ratio_max_pct"] == pytest.approx(3.33, abs=0.01)
+    assert s["interest_coverage_min"] == pytest.approx(11.0, abs=0.01)  # 2020: (1+0.1)/0.1
+
+
+def test_operating_interest_debt_none_when_debt_year_missing():
+    """debt_by_year 缺某年 → 该年有息负债相关为 None,不用 0 冒充。"""
+    debt = _debt()
+    del debt["2022"]
+    res = compute_operating_stability(_summary(), debt)
+    rows = {r["年份"]: r for r in res["by_year"]}
+    assert rows["2022"]["有息负债(亿元)"] is None
+    assert rows["2022"]["有息占比(%)"] is None
+    # 资产负债率仍能从 summary 的 total_liabilities 算
+    assert rows["2022"]["资产负债率(%)"] == pytest.approx(22.5, abs=0.01)
+
+
+def test_operating_interest_coverage_none_when_negative_financial_expenses():
+    """财务费用 <= 0(净利息收入)→ 利息保障倍数无意义。"""
+    summary = _summary()
+    summary["2024"]["financial_expenses"] = -0.3e8
+    res = compute_operating_stability(summary, _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    assert rows["2024"]["利息保障倍数(倍)"] is None
+
+
+def test_operating_interest_coverage_falls_back_to_interest_expense_detail():
+    """financial_expenses 缺失时退回「营业利润 ÷ 利息费用」。
+
+    实测 000423 / 600285 五年 financial_expenses 全为 NULL(解析未抽到),
+    但 interest_expense_detail(利息费用)有值。
+    """
+    summary = _summary()
+    for y in summary:
+        summary[y]["financial_expenses"] = None
+        summary[y]["interest_expense_detail"] = 0.1e8  # 利息费用 1000 万
+    res = compute_operating_stability(summary, _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    # 2024:营业利润 16 亿 / 利息费用 0.1 亿 = 160 倍
+    assert rows["2024"]["利息保障倍数(倍)"] == pytest.approx(160.0)
+    assert res["summary"]["interest_coverage_min"] == pytest.approx(10.0, abs=0.01)
+
+
+def test_operating_interest_coverage_none_when_interest_expense_not_positive():
+    """利息费用 <= 0(净利息收入)→ 利息保障倍数无意义。"""
+    summary = _summary()
+    for y in summary:
+        summary[y]["financial_expenses"] = None
+        summary[y]["interest_expense_detail"] = -0.1e8
+    res = compute_operating_stability(summary, _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    assert rows["2024"]["利息保障倍数(倍)"] is None
+
+
+def test_operating_equity_falls_back_to_assets_minus_liabilities():
+    """所有者权益小计缺失时,用「资产总计 − 负债合计」反推(会计恒等式)。
+
+    实测 000423 2020-2024 五年 total_owners_equity /
+    total_equity_attributable_to_parent_company 全为 NULL。
+    """
+    summary = _summary()
+    for y in summary:
+        summary[y]["total_equity_parent"] = None
+    res = compute_operating_stability(summary, _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    # 2020: 资产 100 亿 − 负债 25 亿 = 权益 75 亿;ROE = 0.4 / 75 = 0.53%
+    assert rows["2020"]["ROE(%)"] == pytest.approx(0.53, abs=0.01)
+    # 2024: 140 − 30 = 110 亿;ROE = 15.5 / 110 = 14.09%
+    assert rows["2024"]["ROE(%)"] == pytest.approx(14.09, abs=0.01)
+    assert res["summary"]["roe_min_pct"] == pytest.approx(0.53, abs=0.01)
+
+
+def test_operating_equity_none_when_assets_missing():
+    """资产和权益都缺失 → ROE 无意义(None),不用 0 冒充。"""
+    summary = _summary()
+    for y in summary:
+        summary[y]["total_equity_parent"] = None
+        summary[y]["total_assets"] = None
+    res = compute_operating_stability(summary, _debt())
+    rows = {r["年份"]: r for r in res["by_year"]}
+    assert rows["2020"]["ROE(%)"] is None
+
+
+def test_dividend_dps_falls_back_to_total_over_shares():
+    """公告「每 10 股派 X 元」解析不出来时,用分红总额 ÷ 总股本反推每股分红。
+
+    实测 000423 2022:cash_per_10_shares = 0,但 cash_dividend_total = 7.59 亿。
+    """
+    events = _events()
+    events["2022"] = [{
+        "event_type": "cash_dividend",
+        "cash_per_10_shares": 0.0,     # 解析失败
+        "cash_dividend_total": 7.5866498292e8,
+    }]
+    res = compute_dividend_sustainability(_summary(), events, _shares(), _debt())
+    row = next(r for r in res["by_year"] if r["年份"] == "2022")
+    # 7.5866 亿 / 6.4 亿股 = 1.1854 元/股
+    assert row["每股分红(元)"] == pytest.approx(1.1854, abs=0.0001)
+
+
+def test_dividend_dps_none_without_shares():
+    """既没有 per-10 值,也没有总股本 → 每股分红 None。"""
+    events = _events()
+    events["2022"] = [{
+        "event_type": "cash_dividend",
+        "cash_per_10_shares": 0.0,
+        "cash_dividend_total": 7.5866498292e8,
+    }]
+    res = compute_dividend_sustainability(
+        _summary(), events, {"2020": SHARES}, _debt(),
+    )
+    row = next(r for r in res["by_year"] if r["年份"] == "2022")
+    assert row["每股分红(元)"] is None
+
+
+def test_operating_stability_empty_input():
+    res = compute_operating_stability({})
+    assert res["by_year"] == []
+    assert res["summary"]["revenue_cagr_pct"] is None
+    assert res["summary"]["net_profit_loss_years"] == []
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 入口
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def test_compute_sustainability_shape():
+    facts = compute_sustainability(_summary(), _events(), _shares(), _debt())
+    assert facts["window"]["years"] == ["2020", "2021", "2022", "2023", "2024"]
+    assert facts["window"]["year_count"] == 5
+    assert set(facts) == {"window", "dividend_sustainability", "operating_stability"}
+    for theme in ("dividend_sustainability", "operating_stability"):
+        assert set(facts[theme]) == {"summary", "by_year"}
+        assert len(facts[theme]["by_year"]) == 5
+
+
+def test_by_year_columns_are_stable():
+    """by_year 的列名是 markdown 表头 + LLM 事实表的契约,不能随意改。"""
+    facts = compute_sustainability(_summary(), _events(), _shares(), _debt())
+    div_cols = list(facts["dividend_sustainability"]["by_year"][0].keys())
+    assert div_cols == [
+        "年份", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
+        "经营现金流覆盖(倍)", "自由现金流覆盖(倍)", "货币资金/分红(倍)",
+        "筹资净额/分红(倍)", "拆股情况",
+    ]
+    ops_cols = list(facts["operating_stability"]["by_year"][0].keys())
+    assert ops_cols == [
+        "年份", "营业收入(亿元)", "归母净利润(亿元)", "营收YoY(%)", "净利YoY(%)",
+        "毛利率(%)", "净利率(%)", "ROE(%)",
+        "经营现金流(亿元)", "净现比(倍)", "自由现金流(亿元)", "资本开支/营收(%)",
+        "资产负债率(%)", "有息负债(亿元)", "有息占比(%)",
+        "货币资金/有息负债(倍)", "利息保障倍数(倍)",
+    ]
