@@ -36,7 +36,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.db.db_connector import get_db, save_tables_to_db
-from src.skills.dividend.skill import run as run_dividend_skill
+from src.skills.dividend.dividend_skill import run as run_dividend_skill
 from src.tools.chapter_extractor import PDFChapterExtractor
 from src.tools.download_cninfo_reports import CNInfoReportDownloader
 from src.utils.llm_client import AIClient
@@ -225,15 +225,34 @@ def run_dividend_analysis(
     main_logger.info("Step 4 / Dividend analysis: %s %s", stock_code, year)
     main_logger.info("=" * 70)
 
-    # 从 DB 取公司名(优先 full_name,fallback 到 name column)
+    # 从 DB 取公司名 + 该年实际可用的报告期。
+    #
+    # 注意:不能硬查 report_period='FY' —— 年中做分析时当年年报还没出
+    # (如 2026-12 时 2026 只有 Q1/H1/Q3 季报),FY 查不到 → 公司名
+    # 退回股票代码、报告期也错标成 FY。
+    # 这里先探测该年有哪些报告期,按"覆盖时间最长优先"选一个
+    # (FY > H1 > Q3 > Q1),并用同一个期间查公司名,保证口径一致。
     db = get_db()
+    period_rows = db._duckdb_conn.execute(
+        "SELECT DISTINCT report_period FROM consolidated_balance_sheet "
+        "WHERE stock_code=? AND report_year=?",
+        [stock_code, year],
+    ).fetchall()
+    available = {r[0] for r in period_rows if r and r[0]}
+    report_period = next((p for p in ("FY", "H1", "Q3", "Q1") if p in available), "FY")
+
     row = db._duckdb_conn.execute(
         "SELECT company_name FROM consolidated_balance_sheet "
-        "WHERE stock_code=? AND report_year=? AND report_period='FY' "
+        "WHERE stock_code=? AND report_year=? AND report_period=? "
         "ORDER BY created_at DESC LIMIT 1",
-        [stock_code, year],
+        [stock_code, year, report_period],
     ).fetchone()
     company_name = row[0] if row else stock_code
+    if report_period != "FY":
+        main_logger.info(
+            "%d 年无 FY 年报(年报通常次年 3-4 月发布),使用 %s 期数据",
+            year, report_period,
+        )
 
     state = {
         "company_name": company_name,
@@ -242,7 +261,7 @@ def run_dividend_analysis(
         "stock_code": stock_code,
         "business_scope": "",
         "report_year": year,
-        "report_period": "FY",
+        "report_period": report_period,
         "stock_types": ["dividend"],
     }
 
