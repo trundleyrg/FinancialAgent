@@ -1,0 +1,33 @@
+refactor(dividend): 重构为「分红持续性 + 经营稳定性」双主题,不做个股评分
+
+指标体系
+    新增 dividend_sustainability.py(纯函数):分红持续性(连续性 / 支付能力 /
+    分红来源)+ 经营稳定性(盈利 / 现金流质量 / 偿债)。
+    新增 dividend_report.py:报告结构改为「一、分红持续性 → 二、经营稳定性
+    → 三、优势 → 四、劣势 → 五、风险与关注点 → 附录 A 估值 → 附录 B 口径」,
+    报告内不出现任何分数 / 评级 / 买卖建议。
+    事实指标全部由 code 计算,LLM 只能引用并为每条优劣给出「指标名+数值+年份」
+    依据;输出契约见 SKILL.md。
+
+数据缺陷修复(实测 000423 / 600285)
+    1. 连续分红年限:扫描条件加上 cash_dividend_total > 0 —— 巨潮公告偶尔抽不到
+       「每10股派X元」而留 0(实测 000423 2022),只看 per-10 会把派了钱的年份
+       误判成断档,让 000423 2024 的年限从 9 年缩成 2 年。
+    2. ROE:归母权益小计缺失时用「资产总计 − 负债合计」反推(会计恒等式);
+       实测两家公司五年 total_owners_equity 全为 NULL,否则 ROE 恒为 N/A。
+    3. 利息保障倍数:financial_expenses 缺失时退回「营业利润 ÷ 利息费用」
+       (interest_expense_detail)。
+    4. 每股分红:公告 per-10 解析失败时用「分红总额 ÷ 总股本」反推,
+       且只在 events 路径反推(现金流兜底值含利息,会抬高 DPS)。
+
+其它
+    移除已无调用方的 build_dividend_markdown(及其 32 个测试),
+    报告生成统一走 build_dividend_report。
+    result_persister 按新报告结构解析分红段,不再提取评级。
+    dividend skill 输出的 investment_rating / financial_health_score 一律剥离,
+    skill_analysis_results 的评级列对 dividend 为 NULL(评级由 summary 给)。
+    重命名 skill 包内文件加 skill 名前缀(dividend_skill.py / dividend_tools.py
+    / ...),loader 按 <name>_skill.py 扫描。
+
+测试:新增 test_dividend_sustainability.py / test_dividend_report.py;
+全套 613 passed / 8 skipped。
