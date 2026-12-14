@@ -180,6 +180,64 @@ def test_payout_ratio_none_when_loss_year():
     assert res["summary"]["payout_with_loss_years"] == ["2021"]
 
 
+def test_payout_over_100_split_by_cash_coverage():
+    """分红率 > 100% 的年份按现金流覆盖能力分三桶。
+
+    背景:「分红率 ≥ 100%」本身**不是**风险信号 —— 用真实现金流高分红是优点。
+    只有覆盖不住(OCF 覆盖 < 1)才是真风险;覆盖倍数缺失时不下结论。
+
+    夹具的分红 / 净利(单位:元):
+        2020 分红 1.92 亿 / 净利 0.4 亿  → 分红率 480%
+        2021 分红 4.224 亿 / 净利 4.4 亿 → 分红率 96%   (不到 100%,不进桶)
+        2022 分红 7.68 亿 / 净利 7.8 亿 → 分红率 98.5% (不到 100%,不进桶)
+        2023 分红 11.52 亿 / 净利 11.5 亿 → 分红率 100.2%
+        2024 分红 15.36 亿 / 净利 15.5 亿 → 分红率 99.1% (不到 100%,不进桶)
+    """
+    summary = _summary()
+    # 把 2023 的经营现金流压到 5 亿 → 5 / 11.52 = 0.43 倍 → 覆盖不住
+    summary["2023"]["net_cash_from_operations"] = 5.0e8
+    res = compute_dividend_sustainability(summary, _events(), _shares(), _debt())
+    s = res["summary"]
+    assert s["payout_over_100_years"] == ["2020", "2023"]
+    # 覆盖得住:2020(OCF 3 亿 / 分红 1.92 亿 = 1.56 倍)
+    assert s["payout_over_100_covered_years"] == ["2020"]
+    # 覆盖不住:2023
+    assert s["payout_over_100_uncovered_years"] == ["2023"]
+    assert s["payout_over_100_unknown_years"] == []
+    # 分红率不到 100% 的年份不进任何桶
+    for y in ("2021", "2022", "2024"):
+        assert y not in s["payout_over_100_covered_years"]
+        assert y not in s["payout_over_100_uncovered_years"]
+
+
+def test_payout_over_100_unknown_when_coverage_missing():
+    """覆盖倍数缺失(经营现金流缺失)→ 归 unknown 桶,不下结论。"""
+    summary = _summary()
+    summary["2020"]["net_cash_from_operations"] = None  # 覆盖倍数算不出
+    res = compute_dividend_sustainability(summary, _events(), _shares(), _debt())
+    s = res["summary"]
+    assert "2020" in s["payout_over_100_years"]
+    assert s["payout_over_100_unknown_years"] == ["2020"]
+    assert "2020" not in s["payout_over_100_covered_years"]
+    assert "2020" not in s["payout_over_100_uncovered_years"]
+    # 2023 仍覆盖得住(1.22 倍)
+    assert s["payout_over_100_covered_years"] == ["2023"]
+
+
+def test_payout_buckets_empty_when_no_high_payout():
+    """没有分红率 > 100% 的年份 → 三个桶都空。"""
+    summary = _summary()
+    # 把 2020 / 2023 的净利抬到分红额之上,让所有年份分红率都 < 100%
+    summary["2020"]["net_profit"] = 10.0e8    # 1.92 / 10 = 19.2%
+    summary["2023"]["net_profit"] = 20.0e8    # 11.52 / 20 = 57.6%
+    res = compute_dividend_sustainability(summary, _events(), _shares(), _debt())
+    s = res["summary"]
+    assert s["payout_over_100_years"] == []
+    assert s["payout_over_100_covered_years"] == []
+    assert s["payout_over_100_uncovered_years"] == []
+    assert s["payout_over_100_unknown_years"] == []
+
+
 def test_coverage_ratios_and_minimums():
     res = compute_dividend_sustainability(_summary(), _events(), _shares(), _debt())
     row2020 = next(r for r in res["by_year"] if r["年份"] == "2020")

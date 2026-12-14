@@ -319,6 +319,29 @@ def compute_dividend_sustainability(
         and fcf_cov[y] is not None and fcf_cov[y] < 1
     ]
 
+    # ── 高分红率(>100%)按现金流覆盖能力分桶 ─────────────────────────────────
+    # 为什么要在 code 里分桶:「分红率 ≥ 100%」本身**不是**风险信号 ——
+    # 用真实现金流高分红(比如 000423 2021-2024 分红率 96%~100%,经营现金流
+    # 覆盖 1.4~6.6 倍)是优点;真正的问题是「利润不够、分红靠借或靠存量现金」。
+    # 光给 LLM 两个独立列表(payout_over_100_years / coverage_below_1_years)
+    # 要它自己求交集,容易漏判 —— 这里直接算好三桶:
+    #   covered   : 覆盖 ≥ 1 → 现金支撑得住,可作优势
+    #   uncovered : 覆盖 < 1  → 覆盖不住,才构成劣势 + 关注点
+    #   unknown   : 覆盖倍数缺失 → 数据不足,不下结论(写 watch_items)
+    payout_over_100_covered: List[str] = []
+    payout_over_100_uncovered: List[str] = []
+    payout_over_100_unknown: List[str] = []
+    for y in years:
+        if payout[y] is None or payout[y] <= 100.0:
+            continue
+        cov = ocf_cov[y]
+        if cov is None:
+            payout_over_100_unknown.append(y)
+        elif cov >= 1:
+            payout_over_100_covered.append(y)
+        else:
+            payout_over_100_uncovered.append(y)
+
     # ── 逐年:有息负债变动(亿元) ─────────────────────────────────────────────
     interest_debt: Dict[str, Optional[float]] = {}
     for y in years:
@@ -369,6 +392,11 @@ def compute_dividend_sustainability(
         "payout_ratio_min_pct": _r(_min(payout.values())),
         "payout_ratio_max_pct": _r(_max(payout.values())),
         "payout_over_100_years": _above(payout, years, 100.0),
+        # 分红率 > 100% 的年份按现金流覆盖能力分桶(见上方注释):
+        # covered=现金支撑得住 / uncovered=覆盖不住 / unknown=覆盖倍数缺失
+        "payout_over_100_covered_years": payout_over_100_covered,
+        "payout_over_100_uncovered_years": payout_over_100_uncovered,
+        "payout_over_100_unknown_years": payout_over_100_unknown,
         "payout_with_loss_years": payout_with_loss_years,
         "ocf_coverage_min": _r(_min(ocf_cov.values())),
         "ocf_coverage_below_1_years": _below(ocf_cov, years, 1.0),

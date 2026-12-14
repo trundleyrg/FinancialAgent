@@ -189,6 +189,30 @@ def test_report_numbers_rounded_and_none_as_na():
     assert "N/A" in md            # 首年 YoY / 有息负债变动等
 
 
+def test_report_payout_buckets_shown_in_summary():
+    """分红率 >100% 的年份按现金流覆盖能力分桶展示。
+
+    规则:「分红率 ≥ 100%」本身不算劣势 —— 覆盖得住(≥1)是优势,
+    覆盖不住(<1)才是劣势。
+    """
+    facts = _facts()
+    facts["dividend_sustainability"]["summary"] = {
+        "payout_over_100_years": ["2020", "2023"],
+        "payout_over_100_covered_years": ["2020"],
+        "payout_over_100_uncovered_years": ["2023"],
+        "payout_over_100_unknown_years": [],
+    }
+    md = build_dividend_report(
+        _RESULT, facts=facts, company_name="X", stock_code="000001",
+        report_year=2021,
+    )
+    assert "| 分红率 >100% 的年份 | 2020、2023 |" in md
+    assert "| 分红率 >100% 且现金流覆盖得住(可作优势) | 2020 |" in md
+    assert "| 分红率 >100% 但现金流覆盖不住(是劣势) | 2023 |" in md
+    # 口径说明里要讲清这条规则
+    assert "本身不是风险信号" in md
+
+
 def test_report_missing_facts_shows_placeholders():
     """facts 缺失 → 各 section 显示占位,不抛错。"""
     md = build_dividend_report(
