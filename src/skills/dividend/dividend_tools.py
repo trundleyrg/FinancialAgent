@@ -89,6 +89,11 @@ def _compute_dividend_stability_years(
     0（实测 000423 2022：cash_per_10_shares = 0，但 cash_dividend_total =
     7.59 亿，确实派了钱）。只看 per-10 会把这种年份误判成断档 ——
     实测让 000423 2024 的连续分红年限从 10 年缩成 2 年。
+
+    **报告期口径**：分红事件按分配所属的**年报年度**记（``report_period``
+    恒为 'FY'），与分析期间无关。因此 ``period`` 参数**被忽略**、固定按
+    FY 查 —— 否则年中分析时（当年只有 H1）传 'H1' 会查不到任何事件，
+    连续分红年限直接算成 0（实测 000423 2026）。
     """
     try:
         conn = get_db()._duckdb_conn
@@ -109,7 +114,7 @@ def _compute_dividend_stability_years(
                  OR (cash_dividend_total IS NOT NULL AND cash_dividend_total > 0)
               )
             """,
-            [stock_code, year, period],
+            [stock_code, year, "FY"],
         ).fetchone()
         if row and row[0] > 0:
             years += 1
@@ -529,6 +534,9 @@ def query_dividend_events(
     cash_dividend_total(公告披露的现金分红总额,分红率的权威分子),
     dividend_kind(annual/interim), event_type, event_date, scheme_description。
     失败(DB 异常/未连接)返回 []。
+
+    **报告期口径**:分红事件按分配所属的**年报年度**记(``report_period`` 恒为
+    'FY'),与分析期间无关,因此这里的 ``period`` 参数**被忽略**、固定按 FY 查。
     """
     try:
         conn = get_db()._duckdb_conn
@@ -553,7 +561,7 @@ def query_dividend_events(
                OR cash_dividend_total > 0)
         ORDER BY event_date
         """,
-        [stock_code, year, period],
+        [stock_code, year, "FY"],
     ).fetchall()
     return [
         {
@@ -578,6 +586,12 @@ def query_dividend_events_by_year(
     用于多年趋势图——每点的分红率优先按当年事件表计算,缺失时退到现金流字段。
     包含送股/转增字段(bonus_shares_per_10, capitalized_shares_per_10)以支持
     拆股情况汇总。
+
+    **报告期口径**:分红事件按**分配所属的年报年度**记(``report_period`` 恒为
+    'FY'),与分析期间无关 —— 2024 年度分配与 2024 半年度分配都记 report_year=2024。
+    因此这里的 ``period`` 参数**被忽略**,固定按 FY 查。
+    否则年中分析时(2026 只有 H1)传 'H1' 会查不到任何事件 →
+    分红总额退到现金流兜底(含利息,偏大)→「连续分红年限」算成 0。
     """
     try:
         conn = get_db()._duckdb_conn
@@ -602,7 +616,7 @@ def query_dividend_events_by_year(
                OR cash_dividend_total > 0)
         ORDER BY report_year, event_date
         """,
-        [stock_code, start_year, end_year, period],
+        [stock_code, start_year, end_year, "FY"],
     ).fetchall()
     result: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
@@ -634,6 +648,9 @@ def fetch_total_shares_by_year(
     这是通用兜底:任何股票 share_structure 抽取稀疏(常见问题:PDF 章节里没显式
     「股份总数」行、或解析器把零值/空单元格误判)都可由此函数自动复用最近一年的值,
     而不是返空让上游算出 0 元分红的退化结果。
+
+    **报告期口径**:share_structure 的 ``report_period`` 恒为 'FY'
+    (股份变动情况只在年报披露),与分析期间无关,因此 ``period`` 参数**被忽略**。
     """
     try:
         conn = get_db()._duckdb_conn
@@ -647,7 +664,7 @@ def fetch_total_shares_by_year(
           AND report_period = ?
           AND total_shares IS NOT NULL
         """,
-        [stock_code, start_year, end_year, period],
+        [stock_code, start_year, end_year, "FY"],
     ).fetchall()
     by_year: dict[str, float] = {str(r[0]): float(r[1]) for r in rows if r[1] is not None}
 
@@ -664,7 +681,7 @@ def fetch_total_shares_by_year(
               AND (report_year < ? OR report_year > ?)
             ORDER BY report_year
             """,
-            [stock_code, period, start_year, end_year],
+            [stock_code, "FY", start_year, end_year],
         ).fetchall()
         extended_years = [(int(r[0]), float(r[1])) for r in extended if r[1] is not None]
 
@@ -778,7 +795,10 @@ def extract_dividend_info(
 def compute_dividend_stability_years(
     stock_code: str, current_year: int, period: str = "FY",
 ) -> int:
-    """包装 `_compute_dividend_stability_years`，供 skill 调用并写入 state。"""
+    """包装 `_compute_dividend_stability_years`，供 skill 调用并写入 state。
+
+    注：``period`` 被忽略 —— 分红事件按年报年度归期（report_period 恒为 'FY'）。
+    """
     return _compute_dividend_stability_years(stock_code, current_year, period)
 
 

@@ -222,3 +222,7 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# 本地垃圾文件(误提交过一次,补上忽略规则)
+.DS_Store
+identifier.db
