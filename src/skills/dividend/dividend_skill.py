@@ -272,6 +272,10 @@ def run(
                 cf = stmts.get("consolidated_cash_flow_statement") or {}
                 bs = stmts.get("consolidated_balance_sheet") or {}
                 multi_year_summary[y] = {
+                    # 该年数据实际用的报告期(FY / H1 / Q3 / Q1)。
+                    # 年中分析时最后一年可能是不完整期间(如 2026 只有 H1),
+                    # 跨年比较(YoY / CAGR / 负增长)必须先看这个字段。
+                    "report_period": stmts.get("report_period") or "FY",
                     "operating_revenue": inc.get("operating_revenue"),
                     # 归母净利优先 —— 这个字段的语义是「归母净利润」:
                     #   - 趋势表列名是「归母净利润(亿元)」

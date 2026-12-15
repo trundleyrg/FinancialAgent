@@ -27,20 +27,23 @@ from src.skills.dividend.dividend_tools import (
 )
 
 # ── 表格列(与 sustainability.by_year 的 key 一一对应) ────────────────────────
+# 「报告期」列必须在最前面:年中分析时窗口最后一年是不完整期间
+# (如 2026 只有 H1),读者要一眼看到它不是全年数据。
 DIVIDEND_COLS: List[str] = [
-    "年份", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
+    "年份", "报告期", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
     "经营现金流覆盖(倍)", "自由现金流覆盖(倍)", "货币资金/分红(倍)",
     "筹资净额/分红(倍)", "拆股情况",
 ]
 PROFIT_COLS: List[str] = [
-    "年份", "营业收入(亿元)", "归母净利润(亿元)", "营收YoY(%)", "净利YoY(%)",
+    "年份", "报告期", "营业收入(亿元)", "归母净利润(亿元)", "营收YoY(%)", "净利YoY(%)",
     "毛利率(%)", "净利率(%)", "ROE(%)",
 ]
 CASHFLOW_COLS: List[str] = [
-    "年份", "经营现金流(亿元)", "净现比(倍)", "自由现金流(亿元)", "资本开支/营收(%)",
+    "年份", "报告期", "经营现金流(亿元)", "净现比(倍)", "自由现金流(亿元)",
+    "资本开支/营收(%)",
 ]
 SOLVENCY_COLS: List[str] = [
-    "年份", "资产负债率(%)", "有息负债(亿元)", "有息占比(%)",
+    "年份", "报告期", "资产负债率(%)", "有息负债(亿元)", "有息占比(%)",
     "货币资金/有息负债(倍)", "利息保障倍数(倍)",
 ]
 
@@ -48,6 +51,20 @@ SOLVENCY_COLS: List[str] = [
 # ──────────────────────────────────────────────────────────────────────────────
 # 排版小工具
 # ──────────────────────────────────────────────────────────────────────────────
+
+
+def _period_label(period: Optional[str]) -> str:
+    """报告期 → 标题里的后缀:FY → 「年年报」,H1 → 「年半年报」,其余原样。"""
+    p = (period or "FY").upper()
+    if p == "FY":
+        return "年年报"
+    if p == "H1":
+        return "年半年报"
+    if p == "Q1":
+        return "年一季报"
+    if p == "Q3":
+        return "年三季报"
+    return f"年{p}"
 
 
 def _fmt_years(v: Any) -> str:
@@ -245,6 +262,11 @@ _CALIBER_NOTES: List[str] = [
     "(财务费用 ≤ 0、即净利息收入时不计)。",
     "- **波动** = 总体标准差;**同比**只与相邻上一年比(窗口断档后的第一年不计);"
     "**CAGR** 的年数按年份差算,首尾任一 ≤ 0 时不计。",
+    "- **报告期口径**:逐年表的「报告期」列标明该年数据是全年(FY)还是"
+    "累计窗口(H1 / Q3 / Q1)。年中分析时窗口最后一年通常是不完整期间 —— "
+    "它不参与 YoY / CAGR / 负增长 / 每股分红下调等**跨年比较**指标"
+    "(拿半年数与整年数比会得出假暴跌);同期比较类指标(分红率、现金流覆盖倍数)"
+    "仍按该年实际口径计算,年份后标注报告期(如「2026(H1)」)。",
 ]
 
 
@@ -306,7 +328,8 @@ def build_dividend_report(
     if stock_code:
         title += f" ({stock_code})"
     if report_year is not None:
-        title += f" {report_year}年报"
+        # 按实际报告期命名:年中分析时报告期是 H1/Q3,写「年报」是错的
+        title += f" {report_year}{_period_label(report_period)}"
 
     header: List[str] = [title, "", f"> 生成时间: {timestamp}"]
     if report_year is not None:
@@ -317,6 +340,16 @@ def build_dividend_report(
         header.append(f"> 分析窗口: {years[0]}-{years[-1]}(共 {len(years)} 年)")
     elif trend_years:
         header.append(f"> 分析窗口: 近 {trend_years} 年")
+    # 不完整期间的年份 —— 提醒读者这些不是全年数据
+    partial = window.get("partial_period_years") or []
+    if partial:
+        periods = window.get("period_by_year") or {}
+        detail = "、".join(
+            f"{y}({periods.get(y, '?')})" for y in partial
+        )
+        header.append(
+            f"> ⚠️ 不完整期间: {detail}(非全年数据,不能与整年直接比较)"
+        )
     header += ["", "---", ""]
 
     # ── 一、分红持续性 ──────────────────────────────────────────────────────

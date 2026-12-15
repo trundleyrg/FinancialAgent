@@ -106,9 +106,20 @@ def test_report_section_order():
 
 def test_report_title_and_window_meta():
     md = _build()
-    assert "# 红利股分析报告 - 测试公司 (000001) 2021年报" in md
+    assert "# 红利股分析报告 - 测试公司 (000001) 2021年年报" in md
     assert "> 报告期: 2021年 FY" in md
     assert "> 分析窗口: 2020-2021(共 2 年)" in md
+
+
+def test_report_title_uses_actual_period_not_always_annual():
+    """年中分析时标题不能写「年报」—— 报告期是 H1 就写「半年报」。"""
+    md = build_dividend_report(
+        _RESULT, facts=_facts(), company_name="测试", stock_code="000001",
+        report_year=2026, report_period="H1",
+    )
+    assert "# 红利股分析报告 - 测试 (000001) 2026年半年报" in md
+    assert "2026年报" not in md
+    assert "> 报告期: 2026年 H1" in md
 
 
 def test_report_chart_above_first_table():
@@ -147,8 +158,8 @@ def test_report_dividend_table_columns():
     md = _build()
     for col in DIVIDEND_COLS:
         assert col in md, f"分红持续性逐年表应含列「{col}」"
-    # 2020:3.0/10 × 6.4 亿股 = 1.92 亿;每股分红 0.30 元
-    assert "| 2020 | 0.30 | 1.92 | 480.00 |" in md
+    # 2020:3.0/10 × 6.4 亿股 = 1.92 亿;每股分红 0.30 元;报告期 FY
+    assert "| 2020 | FY | 0.30 | 1.92 | 480.00 |" in md
 
 
 def test_report_operating_tables_columns():

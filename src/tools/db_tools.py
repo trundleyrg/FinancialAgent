@@ -306,6 +306,9 @@ def get_multi_year_financial_data(
             )
         }
         if any(v is not None for v in row.values()):
+            # 带上该年实际用的报告期 —— 年中分析时最后一年可能是 H1/Q3
+            # (不完整期间),调用方要靠它判断「能不能和别的年比」。
+            row["report_period"] = chosen
             out[str(y)] = row
     return out
 

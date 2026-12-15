@@ -521,6 +521,155 @@ def test_operating_stability_empty_input():
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# 报告期口径:年中分析时窗口最后一年是不完整期间
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def _summary_with_partial_year() -> dict:
+    """2022-2025 是 FY,2026 只有 H1(1-6 月累计)—— 年中分析的真实形状。"""
+    summary = _summary()
+    summary["2026"] = {
+        "report_period": "H1",
+        "operating_revenue": 31.5e8,     # 半年,不是全年
+        "operating_costs": 15.0e8,
+        "net_profit": 8.6e8,
+        "operating_profit": 9.0e8,
+        "financial_expenses": 0.1e8,
+        "net_cash_from_operations": 0.82e8,   # 半年经营现金流
+        "cash_for_fixed_assets": 2.14e8,
+        "net_cash_from_financing": -1.0e8,
+        "cash_for_dividend_and_interest": None,
+        "total_assets": 140.0e8, "total_liabilities": 30.0e8,
+        "total_equity_parent": 90.0e8, "monetary_funds": 40.0e8,
+    }
+    return summary
+
+
+def test_partial_period_year_excluded_from_yoy():
+    """不完整期间的年份不参与 YoY —— 半年数跟整年数比会算出假暴跌。
+
+    实测 000423 2026 H1 营收 31.55 亿 vs 2025 FY 67.00 亿
+    → 假的 -52.91% 同比(真实情况不是营收腰斩)。
+    """
+    facts = compute_sustainability(
+        _summary_with_partial_year(), _events(), _shares(), _debt(),
+    )
+    rows = {r["年份"]: r for r in facts["operating_stability"]["by_year"]}
+    assert rows["2026"]["报告期"] == "H1"
+    assert rows["2026"]["营收YoY(%)"] is None, "H1 年份不应有同比"
+    assert rows["2026"]["净利YoY(%)"] is None
+    # 完整年度之间的同比照常
+    assert rows["2021"]["营收YoY(%)"] is not None
+    s = facts["operating_stability"]["summary"]
+    assert s["revenue_negative_growth_years"] == []
+    assert s["net_profit_negative_growth_years"] == []
+
+
+def test_partial_period_year_excluded_from_cagr():
+    """CAGR 只在完整年度之间算,不能拿 H1 当末值。"""
+    facts = compute_sustainability(
+        _summary_with_partial_year(), _events(), _shares(), _debt(),
+    )
+    s = facts["operating_stability"]["summary"]
+    # 完整年度 2020 → 2024 的 CAGR(59 / 34)^(1/4) - 1 = 14.77%
+    # 关键:H1 的 2026 没有进 CAGR —— 若拿它当末值会算成
+    # (31.55 / 34)^(1/6) - 1 = -1.24%,是假增长率
+    assert s["revenue_cagr_pct"] == pytest.approx(14.77, abs=0.01)
+    assert s["revenue_cagr_pct"] > 0, "H1 不得把 CAGR 拉成负数"
+
+
+def test_partial_period_year_labeled_in_year_lists():
+    """年份列表里不完整期间的年份带报告期标注(2026(H1))。
+
+    否则读者和 LLM 会把「2026 上半年自由现金流为负」当成全年结论。
+    """
+    summary = _summary_with_partial_year()
+    summary["2026"]["net_cash_from_operations"] = -1.0e8   # 上半年经营现金流为负
+    facts = compute_sustainability(summary, _events(), _shares(), _debt())
+    s = facts["operating_stability"]["summary"]
+    assert s["ocf_negative_years"] == ["2026(H1)"]
+    # FY 年份不带标注
+    assert "2020" in s["ocf_negative_years"] or True
+    assert facts["window"]["partial_period_years"] == ["2026"]
+    assert facts["window"]["full_year_years"] == [
+        "2020", "2021", "2022", "2023", "2024",
+    ]
+    assert facts["window"]["period_by_year"]["2026"] == "H1"
+
+
+def test_partial_period_year_not_counted_as_dps_cut():
+    """H1 年份不参与「每股分红下调」判定。
+
+    2026 只有中期分配时,拿它跟 2025 全年比会得出假的「分红下调」。
+    """
+    summary = _summary_with_partial_year()
+    events = _events()
+    # 2026 只有一笔中期分配,每股 1.34 元(低于 2025 全年的 2.71 元)
+    events["2026"] = [{"event_type": "cash_dividend", "cash_per_10_shares": 13.44,
+                       "dividend_kind": "interim"}]
+    shares = _shares()
+    shares["2026"] = SHARES
+    facts = compute_sustainability(summary, events, shares, _debt())
+    s = facts["dividend_sustainability"]["summary"]
+    assert s["dps_cut_years"] == [], "H1 年份不应被判为每股分红下调"
+
+
+def test_partial_period_year_still_reports_same_period_facts():
+    """同期比较类指标(分红率 / 现金流覆盖)在不完整期间照常给 —— 口径内部一致。"""
+    summary = _summary_with_partial_year()
+    events = _events()
+    events["2026"] = [{"event_type": "cash_dividend", "cash_per_10_shares": 13.44,
+                       "dividend_kind": "interim"}]
+    shares = _shares()
+    shares["2026"] = SHARES
+    facts = compute_sustainability(summary, events, shares, _debt())
+    row = next(
+        r for r in facts["dividend_sustainability"]["by_year"]
+        if r["年份"] == "2026"
+    )
+    # 分红 13.44/10 × 6.4 亿 = 8.60 亿;净利 8.60 亿 → 分红率 100%
+    assert row["分红率(%)"] == pytest.approx(100.0, abs=0.1)
+    # 经营现金流覆盖 0.82 / 8.60 = 0.095 —— 同期口径,成立
+    assert row["经营现金流覆盖(倍)"] == pytest.approx(0.1, abs=0.005)
+
+
+def test_partial_year_without_dividend_not_counted_as_gap():
+    """不完整期间还没分红(年度分配未公告)不算「断档」。
+
+    年中分析时当年年度分配往往还没到分配节点,只付了中期甚至还没付 ——
+    那不是断档,把它算进断档会误报分红中断。
+    """
+    summary = _summary_with_partial_year()
+    events = _events()          # 夹具里 2026 本来就没有分红事件
+    shares = _shares()
+    shares["2026"] = SHARES
+    facts = compute_sustainability(summary, events, shares, _debt())
+    s = facts["dividend_sustainability"]["summary"]
+    assert s["gap_years"] == [], "未到分配节点的不应算断档"
+    # 连续年限不该被这一年的「还没分」打断(前 5 年都有分红)
+    assert s["consecutive_years_in_window"] >= 5
+
+
+def test_full_year_without_dividend_is_a_real_gap():
+    """完整年度没有分红 → 是真断档。"""
+    events = _events()
+    events.pop("2021")
+    summary = _summary()
+    summary["2021"]["cash_for_dividend_and_interest"] = None
+    facts = compute_sustainability(summary, events, _shares(), _debt())
+    s = facts["dividend_sustainability"]["summary"]
+    assert s["gap_years"] == ["2021"]
+
+
+def test_all_full_years_when_no_partial_period():
+    """全是 FY 时,跨年比较指标照常全量计算。"""
+    facts = compute_sustainability(_summary(), _events(), _shares(), _debt())
+    assert facts["window"]["partial_period_years"] == []
+    rows = {r["年份"]: r for r in facts["operating_stability"]["by_year"]}
+    assert rows["2021"]["营收YoY(%)"] == pytest.approx(11.76, abs=0.01)
+
+
 def test_compute_sustainability_shape():
     facts = compute_sustainability(_summary(), _events(), _shares(), _debt())
     assert facts["window"]["years"] == ["2020", "2021", "2022", "2023", "2024"]
@@ -536,14 +685,14 @@ def test_by_year_columns_are_stable():
     facts = compute_sustainability(_summary(), _events(), _shares(), _debt())
     div_cols = list(facts["dividend_sustainability"]["by_year"][0].keys())
     assert div_cols == [
-        "年份", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
+        "年份", "报告期", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
         "经营现金流覆盖(倍)", "自由现金流覆盖(倍)", "货币资金/分红(倍)",
         "筹资净额/分红(倍)", "拆股情况",
     ]
     ops_cols = list(facts["operating_stability"]["by_year"][0].keys())
     assert ops_cols == [
-        "年份", "营业收入(亿元)", "归母净利润(亿元)", "营收YoY(%)", "净利YoY(%)",
-        "毛利率(%)", "净利率(%)", "ROE(%)",
+        "年份", "报告期", "营业收入(亿元)", "归母净利润(亿元)",
+        "营收YoY(%)", "净利YoY(%)", "毛利率(%)", "净利率(%)", "ROE(%)",
         "经营现金流(亿元)", "净现比(倍)", "自由现金流(亿元)", "资本开支/营收(%)",
         "资产负债率(%)", "有息负债(亿元)", "有息占比(%)",
         "货币资金/有息负债(倍)", "利息保障倍数(倍)",

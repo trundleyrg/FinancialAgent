@@ -124,11 +124,55 @@ def _years(d: Optional[Dict[str, Any]]) -> List[str]:
         return sorted(keys)
 
 
-def _yoy(series: Dict[str, Optional[float]], years: List[str]) -> Dict[str, Optional[float]]:
+# 完整年度的报告期。H1 / Q3 / Q1 都是**累计窗口**,不是全年 ——
+# 拿半年数跟整年数比会算出假暴跌(实测 000423 2026 H1 营收 31.55 亿
+# vs 2025 FY 67.00 亿 → 假的 -52.91% 同比)。
+_FULL_YEAR_PERIODS = ("FY", "")
+
+
+def _period_of(summary_in: Dict[str, Dict[str, Any]], year: str) -> str:
+    """该年数据用的报告期;缺省 FY。"""
+    return str((summary_in.get(year) or {}).get("report_period") or "FY").upper()
+
+
+def _full_years(summary_in: Dict[str, Dict[str, Any]], years: List[str]) -> List[str]:
+    """窗口内**完整年度**的年份列表(只有 FY 才算)。
+
+    跨年比较类指标(YoY / CAGR / 负增长 / 每股分红下调)只在完整年度之间算 ——
+    口径不一致时宁可不给结论,也不能给一个假暴跌。
+    """
+    return [
+        y for y in years
+        if _period_of(summary_in, y) in _FULL_YEAR_PERIODS
+    ]
+
+
+def _fmt_year_period(summary_in: Dict[str, Dict[str, Any]], year: str) -> str:
+    """年份 + 报告期标注:FY 年份写「2024」,不完整期间写「2026(H1)」。
+
+    为什么要在年份上带口径:所有「年份列表」类结论(亏损年份 / 自由现金流
+    为负年份 / 覆盖不足年份 …)如果只写「2026」,读者和 LLM 都会当成全年数据。
+    实测 000423 2026 只有 H1(1-6 月累计),半年自由现金流为负被写成
+    「2026 年自由现金流为负」—— 实际全年还没结束。
+    """
+    period = _period_of(summary_in, year)
+    return year if period in _FULL_YEAR_PERIODS else f"{year}({period})"
+
+
+def _yoy(
+    series: Dict[str, Optional[float]],
+    years: List[str],
+    comparable: Optional[set] = None,
+) -> Dict[str, Optional[float]]:
     """逐年同比(%)。首年 / 上年缺失 / 上年 <= 0 → None。
 
     只与**相邻上一年**比,不做跨缺口回溯 —— 窗口中间断档时,断档后第一年的
     同比为 None,避免拿两年前的数据当"上年"。
+
+    Args:
+        comparable: 允许参与同比的年份集合(通常是「完整年度」集合)。
+            集合外的年份一律返回 None —— 半年数与整年数不可比。
+            None 表示不做限制(全部可比)。
     """
     out: Dict[str, Optional[float]] = {}
     for i, y in enumerate(years):
@@ -136,7 +180,11 @@ def _yoy(series: Dict[str, Optional[float]], years: List[str]) -> Dict[str, Opti
         if i == 0:
             out[y] = None
             continue
-        prev = _num(series.get(years[i - 1]))
+        prev_year = years[i - 1]
+        if comparable is not None and (y not in comparable or prev_year not in comparable):
+            out[y] = None
+            continue
+        prev = _num(series.get(prev_year))
         if cur is None or prev is None or prev <= 0:
             out[y] = None
             continue
@@ -144,12 +192,23 @@ def _yoy(series: Dict[str, Optional[float]], years: List[str]) -> Dict[str, Opti
     return out
 
 
-def _cagr(series: Dict[str, Optional[float]], years: List[str]) -> Optional[float]:
+def _cagr(
+    series: Dict[str, Optional[float]],
+    years: List[str],
+    comparable: Optional[set] = None,
+) -> Optional[float]:
     """首年 → 末年 CAGR(%)。
 
     年数按**年份差**算(不是样本个数),两端任一缺失 / <= 0 → None。
+
+    Args:
+        comparable: 只用集合内的年份算(通常是「完整年度」集合)。
+            年中分析的窗口最后一年常是 H1 —— 拿它当末值算 CAGR 会得出
+            「营收 CAGR -6%」这种把半年数当全年数的假结论。
+            限定后 CAGR 只在完整年度之间算。
     """
-    pts = [(int(y), _num(series.get(y))) for y in years]
+    use = [y for y in years if comparable is None or y in comparable]
+    pts = [(int(y), _num(series.get(y))) for y in use]
     pts = [(y, v) for y, v in pts if v is not None and v > 0]
     if len(pts) < 2:
         return None
@@ -165,6 +224,26 @@ def _below(series: Dict[str, Optional[float]], years: List[str], threshold: floa
 
 def _above(series: Dict[str, Optional[float]], years: List[str], threshold: float) -> List[str]:
     return [y for y in years if series.get(y) is not None and series[y] > threshold]
+
+
+def _below_labeled(
+    series: Dict[str, Optional[float]],
+    years: List[str],
+    threshold: float,
+    summary_in: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """``_below`` + 年份带报告期标注(见 ``_fmt_year_period``)。"""
+    return [_fmt_year_period(summary_in, y) for y in _below(series, years, threshold)]
+
+
+def _above_labeled(
+    series: Dict[str, Optional[float]],
+    years: List[str],
+    threshold: float,
+    summary_in: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """``_above`` + 年份带报告期标注(见 ``_fmt_year_period``)。"""
+    return [_fmt_year_period(summary_in, y) for y in _above(series, years, threshold)]
 
 
 def _split_label(bonus: float, capitalized: float) -> str:
@@ -209,6 +288,12 @@ def compute_dividend_sustainability(
     events = {str(k): (v or []) for k, v in (events_by_year or {}).items()}
     shares = {str(k): _num(v) for k, v in (shares_by_year or {}).items()}
     debt = {str(k): (v or {}) for k, v in (debt_by_year or {}).items()}
+    # 完整年度(FY)的年份集合 —— 跨年比较类指标只在这些年份之间算。
+    # 年中分析时窗口最后一年常是 H1/Q3(不完整期间),拿它跟整年数比会
+    # 得出假暴跌(实测 000423 2026 H1 营收 31.55 亿 vs 2025 FY 67.00 亿
+    # → 假的 -52.91% 同比)。
+    fy_years = _full_years(summary_in, years)
+    fy_set = set(fy_years)
 
     # ── 逐年:分红总额 / 每股分红 / 拆股 / 中期分配 ──────────────────────────
     dividend_total: Dict[str, Optional[float]] = {}   # 元
@@ -262,24 +347,37 @@ def compute_dividend_sustainability(
             interim_years.append(y)
 
     has_dividend = {y: (dividend_total[y] or 0.0) > 0 for y in years}
-    gap_years = [y for y in years if not has_dividend[y]]
+    # 断档年份:只看**完整年度**。年中分析时当年年度分配可能还没公告
+    # (只付了中期或还没到分配节点),那不是「断档」,只是「还没到」。
+    gap_years = [
+        _fmt_year_period(summary_in, y)
+        for y in years if not has_dividend[y] and y in fy_set
+    ]
 
-    # 连续分红年限(窗口内,从最新年往前数,遇断即停)
+    # 连续分红年限(窗口内,从最新年往前数,遇断即停)。
+    # 不完整期间且还没分红的年份**跳过**而不是打断连续计数 —— 同上,
+    # 「还没到分配节点」不等于「断档」。
     consecutive = 0
     for y in reversed(years):
         if has_dividend[y]:
             consecutive += 1
-        else:
+        elif y in fy_set:
             break
+        # 非完整年度且无分红 → 跳过,继续往前数
 
-    # 每股分红下调年份:DPS 比相邻上年低超过 0.01 元/股(过滤解析噪音)
+    # 每股分红下调年份:DPS 比相邻上年低超过 0.01 元/股(过滤解析噪音)。
+    # 只在完整年度之间比 —— 2026 只有中期分配时拿它跟 2025 全年比,
+    # 会得出「分红下调」的假结论。
     dps_cut_years: List[str] = []
     for i, y in enumerate(years):
         if i == 0:
             continue
-        cur, prev = dps[y], dps[years[i - 1]]
+        prev_year = years[i - 1]
+        if y not in fy_set or prev_year not in fy_set:
+            continue
+        cur, prev = dps[y], dps[prev_year]
         if cur is not None and prev is not None and cur < prev - 0.01:
-            dps_cut_years.append(y)
+            dps_cut_years.append(_fmt_year_period(summary_in, y))
 
     # ── 逐年:支付能力 ───────────────────────────────────────────────────────
     net_profit = {y: _num(summary_in[y].get("net_profit")) for y in years}
@@ -313,7 +411,7 @@ def compute_dividend_sustainability(
 
     # 借钱分红嫌疑:筹资活动净流入 > 0 且 FCF 覆盖 < 1
     borrowing_years = [
-        y for y in years
+        _fmt_year_period(summary_in, y) for y in years
         if has_dividend[y]
         and financing[y] is not None and financing[y] > 0
         and fcf_cov[y] is not None and fcf_cov[y] < 1
@@ -335,12 +433,13 @@ def compute_dividend_sustainability(
         if payout[y] is None or payout[y] <= 100.0:
             continue
         cov = ocf_cov[y]
+        label = _fmt_year_period(summary_in, y)
         if cov is None:
-            payout_over_100_unknown.append(y)
+            payout_over_100_unknown.append(label)
         elif cov >= 1:
-            payout_over_100_covered.append(y)
+            payout_over_100_covered.append(label)
         else:
-            payout_over_100_uncovered.append(y)
+            payout_over_100_uncovered.append(label)
 
     # ── 逐年:有息负债变动(亿元) ─────────────────────────────────────────────
     interest_debt: Dict[str, Optional[float]] = {}
@@ -359,11 +458,12 @@ def compute_dividend_sustainability(
             (cur - prev) / YI if cur is not None and prev is not None else None
         )
 
-    share_change = _yoy(shares, years)
+    share_change = _yoy(shares, years, fy_set)
 
     by_year = [
         {
             "年份": y,
+            "报告期": _period_of(summary_in, y),
             "每股分红(元)": _r(dps[y], 4),
             "分红总额(亿元)": _r(_yi(dividend_total[y])),
             "分红率(%)": _r(payout[y]),
@@ -381,9 +481,9 @@ def compute_dividend_sustainability(
         "dividend_years": len([y for y in years if has_dividend[y]]),
         "gap_years": gap_years,
         "consecutive_years_in_window": consecutive,
-        "dps_cagr_pct": _r(_cagr(dps, years)),
+        "dps_cagr_pct": _r(_cagr(dps, years, fy_set)),
         "dps_cut_years": dps_cut_years,
-        "dividend_total_cagr_pct": _r(_cagr(dividend_total, years)),
+        "dividend_total_cagr_pct": _r(_cagr(dividend_total, years, fy_set)),
         "dividend_source_by_year": dividend_source,
         "interim_dividend_years": interim_years,
         # 支付能力
@@ -391,7 +491,7 @@ def compute_dividend_sustainability(
         "payout_ratio_std_pct": _r(_std(payout.values())),
         "payout_ratio_min_pct": _r(_min(payout.values())),
         "payout_ratio_max_pct": _r(_max(payout.values())),
-        "payout_over_100_years": _above(payout, years, 100.0),
+        "payout_over_100_years": _above_labeled(payout, years, 100.0, summary_in),
         # 分红率 > 100% 的年份按现金流覆盖能力分桶(见上方注释):
         # covered=现金支撑得住 / uncovered=覆盖不住 / unknown=覆盖倍数缺失
         "payout_over_100_covered_years": payout_over_100_covered,
@@ -399,9 +499,9 @@ def compute_dividend_sustainability(
         "payout_over_100_unknown_years": payout_over_100_unknown,
         "payout_with_loss_years": payout_with_loss_years,
         "ocf_coverage_min": _r(_min(ocf_cov.values())),
-        "ocf_coverage_below_1_years": _below(ocf_cov, years, 1.0),
+        "ocf_coverage_below_1_years": _below_labeled(ocf_cov, years, 1.0, summary_in),
         "fcf_coverage_min": _r(_min(fcf_cov.values())),
-        "fcf_coverage_below_1_years": _below(fcf_cov, years, 1.0),
+        "fcf_coverage_below_1_years": _below_labeled(fcf_cov, years, 1.0, summary_in),
         "cash_to_dividend_min": _r(_min(cash_to_div.values())),
         # 分红来源
         "financing_to_dividend_max": _r(_max(fin_to_div.values())),
@@ -445,6 +545,12 @@ def compute_operating_stability(
     summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
     years = _years(summary_in)
     debt = {str(k): (v or {}) for k, v in (debt_by_year or {}).items()}
+    # 完整年度(FY)的年份集合 —— 跨年比较类指标只在这些年份之间算。
+    # 年中分析时窗口最后一年常是 H1/Q3(不完整期间),拿它跟整年数比会
+    # 得出假暴跌(实测 000423 2026 H1 营收 31.55 亿 vs 2025 FY 67.00 亿
+    # → 假的 -52.91% 同比)。
+    fy_years = _full_years(summary_in, years)
+    fy_set = set(fy_years)
 
     def _pick(key: str) -> Dict[str, Optional[float]]:
         return {y: _num(summary_in[y].get(key)) for y in years}
@@ -487,8 +593,8 @@ def compute_operating_stability(
         for y in years
     }
 
-    revenue_yoy = _yoy(revenue, years)
-    net_profit_yoy = _yoy(net_profit, years)
+    revenue_yoy = _yoy(revenue, years, fy_set)
+    net_profit_yoy = _yoy(net_profit, years, fy_set)
 
     # ── 现金流质量 ──────────────────────────────────────────────────────────
     fcf: Dict[str, Optional[float]] = {}
@@ -551,6 +657,7 @@ def compute_operating_stability(
     by_year = [
         {
             "年份": y,
+            "报告期": _period_of(summary_in, y),
             "营业收入(亿元)": _r(_yi(revenue[y])),
             "归母净利润(亿元)": _r(_yi(net_profit[y])),
             "营收YoY(%)": _r(revenue_yoy[y]),
@@ -573,14 +680,19 @@ def compute_operating_stability(
 
     summary = {
         # 盈利
-        "revenue_cagr_pct": _r(_cagr(revenue, years)),
-        "revenue_negative_growth_years": _below(revenue_yoy, years, 0.0),
+        "revenue_cagr_pct": _r(_cagr(revenue, years, fy_set)),
+        "revenue_negative_growth_years": _below_labeled(
+            revenue_yoy, years, 0.0, summary_in,
+        ),
         "revenue_yoy_std_pct": _r(_std(revenue_yoy.values())),
-        "net_profit_cagr_pct": _r(_cagr(net_profit, years)),
-        "net_profit_negative_growth_years": _below(net_profit_yoy, years, 0.0),
+        "net_profit_cagr_pct": _r(_cagr(net_profit, years, fy_set)),
+        "net_profit_negative_growth_years": _below_labeled(
+            net_profit_yoy, years, 0.0, summary_in,
+        ),
         "net_profit_yoy_std_pct": _r(_std(net_profit_yoy.values())),
         "net_profit_loss_years": [
-            y for y in years if net_profit[y] is not None and net_profit[y] <= 0
+            _fmt_year_period(summary_in, y) for y in years
+            if net_profit[y] is not None and net_profit[y] <= 0
         ],
         "gross_margin_min_pct": _r(_min(gross_margin.values())),
         "gross_margin_std_pct": _r(_std(gross_margin.values())),
@@ -590,12 +702,16 @@ def compute_operating_stability(
         "roe_std_pct": _r(_std(roe.values())),
         # 现金流质量
         "ocf_negative_years": [
-            y for y in years if ocf[y] is not None and ocf[y] < 0
+            _fmt_year_period(summary_in, y) for y in years
+            if ocf[y] is not None and ocf[y] < 0
         ],
         "ocf_to_net_profit_mean": _r(_mean(ocf_to_np.values())),
-        "ocf_to_net_profit_below_1_years": _below(ocf_to_np, years, 1.0),
+        "ocf_to_net_profit_below_1_years": _below_labeled(
+            ocf_to_np, years, 1.0, summary_in,
+        ),
         "fcf_negative_years": [
-            y for y in years if fcf[y] is not None and fcf[y] < 0
+            _fmt_year_period(summary_in, y) for y in years
+            if fcf[y] is not None and fcf[y] < 0
         ],
         "capex_to_revenue_mean_pct": _r(_mean(capex_to_revenue.values())),
         # 偿债
@@ -619,10 +735,27 @@ def compute_sustainability(
     shares_by_year: Optional[Dict[str, float]] = None,
     debt_by_year: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """两个主题一起算,返回 ``{window, dividend_sustainability, operating_stability}``。"""
-    years = _years(multi_year_summary)
+    """两个主题一起算,返回 ``{window, dividend_sustainability, operating_stability}``。
+
+    ``window`` 里带 ``period_by_year``(每年实际用的报告期)和
+    ``partial_period_years``(不完整期间的年份)—— LLM 据此知道哪些年份
+    不能当全年数据解读。
+    """
+    summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
+    years = _years(summary_in)
+    period_by_year = {y: _period_of(summary_in, y) for y in years}
+    fy_years = [y for y in years if period_by_year[y] in _FULL_YEAR_PERIODS]
     return {
-        "window": {"years": years, "year_count": len(years)},
+        "window": {
+            "years": years,
+            "year_count": len(years),
+            "period_by_year": period_by_year,
+            "full_year_years": fy_years,
+            # 不完整期间(非 FY)的年份 —— 跨年比较类指标不包含它们
+            "partial_period_years": [
+                y for y in years if y not in set(fy_years)
+            ],
+        },
         "dividend_sustainability": compute_dividend_sustainability(
             multi_year_summary, events_by_year, shares_by_year, debt_by_year,
         ),
