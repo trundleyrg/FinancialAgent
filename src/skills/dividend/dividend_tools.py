@@ -91,16 +91,24 @@ def _compute_dividend_stability_years(
     实测让 000423 2024 的连续分红年限从 10 年缩成 2 年。
 
     **报告期口径**：分红事件按分配所属的**年报年度**记（``report_period``
-    恒为 'FY'），与分析期间无关。因此 ``period`` 参数**被忽略**、固定按
-    FY 查 —— 否则年中分析时（当年只有 H1）传 'H1' 会查不到任何事件，
-    连续分红年限直接算成 0（实测 000423 2026）。
+    恒为 'FY'），与分析期间无关。因此查询固定按 FY 查 —— 否则年中分析时
+    （当年只有 H1）传 'H1' 会查不到任何事件，连续分红年限直接算成 0
+    （实测 000423 2026）。
+
+    **年中分析时当年跳过而不是打断计数**：分红公告在次年发布
+    （「2025 年年度权益分派实施公告」发布于 2026 年年中，分的是 2025 年的
+    利润），所以分析 2026 年时 2026 的年度分配**必然还没公告**。那不是
+    「断档」，只是「还没到」—— 直接 break 会让连续分红年限算成 0
+    （实测 600285 2026：2026 无分配事件 → 立即 break → 0 年）。
     """
     try:
         conn = get_db()._duckdb_conn
     except Exception:
         return 0
     years = 0
-    for back in range(0, 10):
+    partial_current = period not in ("FY", "", None)
+    # 计数上限 10 年;扫描范围放宽,因为年中分析时要额外扫过「当年还没公告」那一年
+    for back in range(0, 20):
         year = current_year - back
         row = conn.execute(
             """
@@ -118,7 +126,12 @@ def _compute_dividend_stability_years(
         ).fetchone()
         if row and row[0] > 0:
             years += 1
+        elif back == 0 and partial_current:
+            # 当年(年中分析)的年度分配还没公告 → 跳过,继续往前数
+            continue
         else:
+            break
+        if years >= 10:
             break
     return years
 
@@ -751,8 +764,16 @@ def extract_dividend_info(
         payout_ratio = (
             (cash_dividend_paid / net_profit * 100) if net_profit > 0 else 0.0
         )
+    elif dividend_events is not None:
+        # 查过事件、确实没有 → 该年还没到分配节点(年度分配次年才公告)。
+        # **不用**现金流量表兜底:当年现金流量表里付的股利主要是**上一年度**
+        # 的分配(实测 600285 2026:6.24 亿是 2025 年度分配,2026-05 派发),
+        # 拿来当 2026 年的分红会算出「分红率 86.81%」这种分子去年、分母今年的假数。
+        cash_dividend_paid = 0.0
+        payout_source = "not_announced"
+        payout_ratio = 0.0
     else:
-        # 退路:现金流量表(含利息,仅作估算)
+        # 退路:现金流量表(含利息,仅作估算)—— 只在**根本没查**事件时用
         cash_dividend_paid = (
             cash_flow.get("cash_for_dividend_and_interest", 0) or 0
         )
@@ -765,6 +786,9 @@ def extract_dividend_info(
         (free_cash_flow / cash_dividend_paid)
         if cash_dividend_paid > 0 else 0.0
     )
+    if payout_source == "not_announced":
+        # 还没到分配节点 → 没有「覆盖率」这回事,不是 0 倍
+        fcf_coverage = None
 
     # 股息率:每股分红 / 当前股价 × 100
     # 缺 current_price / total_shares / cash_dividend 时返回 None,不强算
@@ -785,9 +809,13 @@ def extract_dividend_info(
         "free_cash_flow": free_cash_flow,
         "cash_dividend_paid": cash_dividend_paid,
         "payout_ratio": round(payout_ratio, 2),       # 分红率(%)
-        "fcf_coverage": round(fcf_coverage, 2),       # 自由现金流对分红覆盖倍数
-        "cash_flow_coverage": round(fcf_coverage, 2), # 同上别名:build_dividend_report 用此 key
-        "payout_source": payout_source,               # 'capital_change_events' / 'cash_flow'
+        "fcf_coverage": (
+            round(fcf_coverage, 2) if fcf_coverage is not None else None
+        ),                                           # 自由现金流对分红覆盖倍数
+        "cash_flow_coverage": (
+            round(fcf_coverage, 2) if fcf_coverage is not None else None
+        ),                                           # 同上别名:build_dividend_report 用此 key
+        "payout_source": payout_source,               # 'capital_change_events'/'cash_flow'/'not_announced'
         "dividend_yield": dividend_yield,             # 股息率(%) — code 算,缺数据时 None
     }
 

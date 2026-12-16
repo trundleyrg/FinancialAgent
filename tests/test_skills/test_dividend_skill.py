@@ -324,8 +324,16 @@ def test_extract_dividend_info_falls_back_to_cash_flow():
     assert info["cash_dividend_paid"] == 6e8
 
 
-def test_extract_dividend_info_events_empty_falls_back():
-    """events 列表为空(当年没分红)时退回到现金流字段。"""
+def test_extract_dividend_info_events_empty_does_not_fall_back():
+    """events 列表为空(查过、确实没分红)时**不**退回现金流字段。
+
+    当年现金流量表里付的股利主要是**上一年度**的分配(年度分配在次年 5-7 月
+    实施)—— 实测 600285 2026:现金流量表里的 6.24 亿是 2025 年度分配
+    (2026-05 派发),当成 2026 年的分红会算出「分红率 86.81%」这种分子去年、
+    分母今年的假数。
+
+    「没查过」(dividend_events=None)才用现金流粗估。
+    """
     financial_data = {
         "income_statement": {"net_profit": 1e9},
         "cash_flow": {"cash_for_dividend_and_interest": 4e8},
@@ -333,8 +341,16 @@ def test_extract_dividend_info_events_empty_falls_back():
     info = extract_dividend_info(
         financial_data, dividend_events=[], total_shares=1e8,
     )
-    assert info["payout_source"] == "cash_flow"
-    assert info["payout_ratio"] == 40.0
+    assert info["payout_source"] == "not_announced"
+    assert info["payout_ratio"] == 0.0
+    assert info["cash_dividend_paid"] == 0.0
+
+    # dividend_events=None → 没查过 → 允许用现金流粗估
+    info2 = extract_dividend_info(
+        financial_data, dividend_events=None, total_shares=1e8,
+    )
+    assert info2["payout_source"] == "cash_flow"
+    assert info2["payout_ratio"] == 40.0
 
 
 def test_render_dividend_trend_chart_uses_events_per_year(tmp_path):

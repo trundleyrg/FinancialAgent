@@ -261,6 +261,47 @@ def test_extract_reads_second_page_for_record_date(tmp_path):
     assert out["record_date"] == "2025-06-04"
 
 
+def test_extract_prefers_pre_tax_payout_over_after_tax(tmp_path):
+    """每股派息要取**含税**值,不能取「扣税后每股实际派发」那个数。
+
+    实测 600285 2025 年度分配公告:
+        「A股每股现金红利1.10元」「每股派发现金红利1.10元(含税)」 ← 含税,要用
+        「扣税后每股实际派发现金红利人民币0.99元」                    ← 税后,不能用
+    早先的提取顺序先撞上「实际派发」那句 → 抽出 0.99,与公告总额 6.238 亿
+    对不上(总额 ÷ 5.671 亿股 = 1.10 元/股)。
+    """
+    pdf = tmp_path / "ann.pdf"
+    _write_minimal_pdf(pdf, (
+        "A股每股现金红利1.10元\n"
+        "本次利润分配以方案实施前的公司总股本567,115,486股为基数，"
+        "每股派发现金红利1.10元（含税），共计派发现金红利623,827,034.60元。\n"
+        "对于个人持股1年以内的，暂不扣缴企业所得税，"
+        "每股实际派发现金红利人民币1.10元。\n"
+        "扣税后每股实际派发现金红利人民币0.99元。\n"
+    ))
+    out = _extract_dividend_from_pdf(str(pdf))
+    assert out["cash_per_share"] == pytest.approx(1.10, rel=1e-6)
+    assert out["cash_per_10_shares"] == pytest.approx(11.0, rel=1e-6)
+    assert out["total_shares"] == 567_115_486
+    assert out["cash_dividend_total"] == pytest.approx(623_827_034.60, rel=1e-9)
+
+
+def test_extract_cross_checks_payout_against_total(tmp_path):
+    """总额 ÷ 总股本 与解析出的每股值差得远 → 以总额推出来的为准。
+
+    总额本身是含税的,是权威值;若解析到的每股数是税后数,两者会差 10%。
+    """
+    pdf = tmp_path / "ann.pdf"
+    _write_minimal_pdf(pdf, (
+        "本次利润分配以方案实施前的公司总股本567,115,486股为基数，"
+        "每股派发现金红利0.99元（含税），共计派发现金红利623,827,034.60元。\n"
+    ))
+    out = _extract_dividend_from_pdf(str(pdf))
+    # 623,827,034.60 / 567,115,486 = 1.10 元/股 → 应按总额纠正
+    assert out["cash_per_share"] == pytest.approx(1.10, rel=0.01)
+    assert out["cash_per_10_shares"] == pytest.approx(11.0, rel=0.01)
+
+
 def test_extract_per10_shares_not_lost_when_total_on_first_page(tmp_path):
     """总额在第 1 页时,后面的「每 10 股派 X 元」也要读到。
 

@@ -150,11 +150,30 @@ def test_dividend_source_prefers_events_over_cash_flow():
     assert res["summary"]["dividend_source_by_year"]["2020"] == "capital_change_events"
 
 
-def test_dividend_source_falls_back_to_cash_flow():
-    """某年没有 events → 退到现金流量表字段,source 标明是估算。"""
+def test_dividend_source_not_announced_when_events_exist_but_year_missing():
+    """该股票有分红事件数据、某年没有 → 那是「还没到分配节点」,不兜底到现金流。
+
+    当年现金流量表里付的股利主要是**上一年度**的分配(年度分配在次年 5-7 月
+    实施)—— 实测 600285 2026:现金流量表里的 6.24 亿是 2025 年度分配
+    (2026-05 派发),当成 2026 年的分红会算出「分红率 86.81%」这种分子去年、
+    分母今年的假数。所以事件源可用时,缺事件 → 分红总额 None(不兜底)。
+    """
     events = _events()
     events["2021"] = []
     res = compute_dividend_sustainability(_summary(), events, _shares(), _debt())
+    row2021 = next(r for r in res["by_year"] if r["年份"] == "2021")
+    assert row2021["分红总额(亿元)"] is None
+    assert res["summary"]["dividend_source_by_year"]["2021"] is None
+    # 该年的分红率 / 覆盖率也一并没有(不拿假数充数)
+    assert row2021["分红率(%)"] is None
+    assert row2021["经营现金流覆盖(倍)"] is None
+
+
+def test_dividend_source_falls_back_to_cash_flow_when_no_events_at_all():
+    """该股票**完全没有**分红事件数据 → 用现金流量表粗估,source 标明。"""
+    res = compute_dividend_sustainability(
+        _summary(), {}, _shares(), _debt(),
+    )
     row2021 = next(r for r in res["by_year"] if r["年份"] == "2021")
     assert row2021["分红总额(亿元)"] == pytest.approx(9.9)
     assert res["summary"]["dividend_source_by_year"]["2021"] == "cash_flow"

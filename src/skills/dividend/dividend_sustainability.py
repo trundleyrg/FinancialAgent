@@ -422,7 +422,8 @@ def compute_dividend_sustainability(
         multi_year_summary: ``{year_str: {...}}``,skill 挑好的多年三表字段。
             本函数读取:net_profit(归母)、net_cash_from_operations、
             cash_for_fixed_assets、net_cash_from_financing、
-            cash_for_dividend_and_interest(事件缺失时的估算分子)、monetary_funds。
+            cash_for_dividend_and_interest(仅当该股票完全没有分红事件数据时
+            才用作粗估分子)、monetary_funds。
         events_by_year: ``{year_str: [event_dict, ...]}``,来自
             ``capital_change_events``;event 字段见 tools.query_dividend_events_by_year。
         shares_by_year: ``{year_str: total_shares}``,用于把每 10 股派息反推成总额。
@@ -453,15 +454,25 @@ def compute_dividend_sustainability(
     interim_years: List[str] = []
     announce_years: Dict[str, Optional[str]] = {}    # 该年度分红的公告年
 
+    # 事件源是否可用:query 成功返回了非空 dict → 这只股票在窗口内有分红事件
+    # 数据,此时某年没有事件 = **真的没分红**,而不是数据缺失。
+    events_source_available = bool(events)
+
     for y in years:
         evs = events.get(y) or []
         total = _sum_dividend_from_events(evs, shares.get(y))
         if total is not None and total > 0:
             dividend_total[y] = float(total)
             dividend_source[y] = "capital_change_events"
-        else:
-            # 事件缺失 → 退到现金流量表「分配股利、利润或偿付利息支付的现金」
-            # (含利息,仅作估算,source 字段会标明)
+        elif not events_source_available:
+            # 该股票**完全没有**分红事件数据(公告没抓到)→ 只能用现金流量表
+            # 「分配股利、利润或偿付利息支付的现金」粗估(仅作估算,source 会标明)。
+            #
+            # ⚠️ 但事件源可用时**绝不能**用这个兜底:当年现金流量表里付的股利
+            # 主要是**上一年度**的分配(年度分配在次年 5-7 月实施)——
+            # 实测 600285 2026:现金流量表里的 6.24 亿是 2025 年度分配
+            # (2026-05 派发),当成 2026 年的分红会算出「分红率 86.81%」这种
+            # 分子是去年、分母是今年的假数。
             fallback = _num(summary_in[y].get("cash_for_dividend_and_interest"))
             if fallback is not None and fallback > 0:
                 dividend_total[y] = fallback
@@ -469,6 +480,10 @@ def compute_dividend_sustainability(
             else:
                 dividend_total[y] = None
                 dividend_source[y] = None
+        else:
+            # 事件源可用 → 该年确实没分红(或还没到公告节点)
+            dividend_total[y] = None
+            dividend_source[y] = None
 
         per10 = sum(
             _num(e.get("cash_per_10_shares")) or 0.0

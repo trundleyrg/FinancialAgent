@@ -545,13 +545,10 @@ class PDFChapterExtractor:
                 # 当前页中找到两个以上的表格，判断表头前的文本中是否出现相关文本
                 # 同义词(如"普通股股份变动情况")也要算匹配,允许早期年报用语变体。
                 variants = self._section_title_variants(section_title)
-                find_table = False
-                for table in tables:
-                    if any(v in (table.header_text or "") for v in variants):
-                        find_table = True
-                        main_tables[section_title] = table
-                        break
-                if not find_table:
+                picked = self._pick_best_by_header(tables, variants)
+                if picked is not None:
+                    main_tables[section_title] = picked
+                else:
                     chapter_logger.warning(
                         f"primary 多表均不匹配 {section_title},降级 fallback...",
                     )
@@ -559,11 +556,7 @@ class PDFChapterExtractor:
                     # 走完后这一项仍是初始占位值,这里主动重赋值,避免下一轮)
                     fallback_tables = self._extract_main_table_by_text_fallback(section_title)
                     if fallback_tables:
-                        picked = next(
-                            (t for t in fallback_tables
-                             if any(v in (t.header_text or "") for v in variants)),
-                            None,
-                        )
+                        picked = self._pick_best_by_header(fallback_tables, variants)
                         if picked is None:
                             picked = fallback_tables[0]
                             chapter_logger.warning(
@@ -590,11 +583,7 @@ class PDFChapterExtractor:
                     # 与上面 len(tables) > 1 分支的多表选择规则保持一致。
                     # 同时接受 section_title 的同义词(如"普通股股份变动情况")。
                     variants = self._section_title_variants(section_title)
-                    picked = next(
-                        (t for t in fallback_tables
-                         if any(v in (t.header_text or "") for v in variants)),
-                        None,
-                    )
+                    picked = self._pick_best_by_header(fallback_tables, variants)
                     if picked is None:
                         # 都没匹配上时降级回首张,但记 warning 便于排查
                         picked = fallback_tables[0]
@@ -631,6 +620,28 @@ class PDFChapterExtractor:
     def _section_title_variants(self, section_title: str) -> List[str]:
         """返回 section_title 及其同义词。优先精确,失败时尝试变体。"""
         return self._SECTION_TITLE_SYNONYMS.get(section_title, [section_title])
+
+    @staticmethod
+    def _pick_best_by_header(
+        tables: List[TableWithHeader], variants: List[str],
+    ) -> Optional[TableWithHeader]:
+        """在候选表里挑「header_text 含章节名」且**数据行最多**的那张。
+
+        为什么不能取第一张:跨页报表常被 PyMuPDF 拆成「表头页(1 行)」
+        +「数据页(几十行)」两张表,两者的 header_text **完全相同**
+        (都含表头前那段「合并现金流量表 … 单位：元」)。取第一张只会拿到
+        表头 → 解析出空数据 → 整张报表丢失。
+
+        实测 600285 2026Q3:现金流量表被拆成 1 行 + 57 行两张,取第一张
+        导致 2026 的经营现金流/自由现金流全空。
+        """
+        matched = [
+            t for t in tables
+            if any(v in (t.header_text or "") for v in variants)
+        ]
+        if not matched:
+            return None
+        return max(matched, key=lambda t: len(t.table_data or []))
 
     def _extract_main_table_by_text_fallback(
         self, section_title: str,

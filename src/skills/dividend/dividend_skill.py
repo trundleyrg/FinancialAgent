@@ -396,7 +396,10 @@ def run(
 
         dividend_info = extract_dividend_info(
             financial_data,
-            dividend_events=cur_dividend_events or None,
+            # 传列表本身(不 or None):空列表 = 「查过、确实没有」→
+            # extract_dividend_info 据此区分「还没到分配节点」与「没查」,
+            # 前者不用现金流量表兜底(那会把上一年度的分配算成当年的分红)。
+            dividend_events=cur_dividend_events,
             total_shares=cur_total_shares,
             current_price=current_price,  # code 算 dividend_yield 用
         )

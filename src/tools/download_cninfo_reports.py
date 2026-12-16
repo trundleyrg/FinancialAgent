@@ -674,16 +674,20 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
         'cash_dividend_total': None,   # 公告披露的现金分红总额(元)——权威分子
         'dividend_kind': 'annual',     # 'annual' 年度分配 / 'interim' 半年度分配
     }
-    # 1. "每股实际派发现金红利人民币 0.XXXXX 元"
+    # 1. 每股派息 —— **含税优先**
+    #
+    # 公告里同一笔分配会出现两个数:
+    #   「A股每股现金红利1.10元」/「每股派发现金红利0.90元（含税）」 ← 含税,要用这个
+    #   「扣税后每股实际派发现金红利人民币0.99元」                  ← 税后,不能用于分红率
+    # 实测 600285 2025 年度分配:含税 1.10 元/股(总额 6.238 亿 ÷ 5.671 亿股),
+    # 扣税后 0.99 元/股。早先的提取顺序先撞上「实际派发」那一句 → 抽出税后数,
+    # 与公告总额对不上( DPS 少 10%)。
+    # 所以:先找**不含「实际」**的含税表述,「实际派发」放到最后兜底。
     m = re.search(
-        r"每股(?:实际)?派发现金红利(?:人民币)?\s*([0-9]+\.?[0-9]*)\s*元", text
+        r"每股派发现金红利(?:人民币)?\s*([0-9]+\.?[0-9]*)\s*元", text
     )
     if not m:
-        m = re.search(
-            r"实际派发现金红利\s*人民币\s*([0-9]+\.?[0-9]*)\s*元", text
-        )
-    if not m:
-        # "A股每股现金红利 0.80 元" (600285 2023 用此表述)
+        # "A股每股现金红利 0.90 元" (600285 2024/2025 用此表述)
         m = re.search(
             r"[A-Z]?股每股现金红利\s*([0-9]+\.[0-9]+)\s*元", text
         )
@@ -698,6 +702,11 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
             # 每 10 股派息直接从原值算,不要拿已舍入的每股值 × 10 ——
             # 那会再舍一次(实测 000423 2022:11.780936 → 1.1781 → 11.781)。
             out['cash_per_10_shares'] = round(per / shares * 10, 6)
+    if not m:
+        # 最后兜底:「每股实际派发现金红利人民币X元」—— 可能是税后数,风险高
+        m = re.search(
+            r"每股(?:实际)?派发现金红利(?:人民币)?\s*([0-9]+\.?[0-9]*)\s*元", text
+        )
     if m and out['cash_per_share'] is None:
         out['cash_per_share'] = float(m.group(1))
         out['cash_per_10_shares'] = round(out['cash_per_share'] * 10, 4)
@@ -721,8 +730,9 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
             out['cash_per_10_shares'] = round(out['cash_per_share'] * 10, 4)
 
     # 4. "总股本为 X,XXX,XXX 股" → total_shares
+    #    也认「本次利润分配以方案实施前的公司总股本567,115,486股为基数」(无「为」)
     m = re.search(
-        r"总股本为\s*([0-9,]+)\s*股", text
+        r"总股本\s*(?:为)?\s*([0-9,]+)\s*股", text
     )
     if m:
         out['total_shares'] = int(m.group(1).replace(',', ''))
@@ -746,6 +756,17 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
 
     # 6. "现金分红总额为 X 元" → 权威分子(避免用「每10股 × 年末总股本」反推)
     out['cash_dividend_total'] = _extract_dividend_total(text)
+
+    # 7. 交叉校验:总额 ÷ 总股本 是**含税**每股派息(总额本身是含税的)。
+    #    与解析出的每股值差得远 → 说明解析到了税后数,改用总额推出来的。
+    #    实测 600285 2025:含税 1.10 元/股,税后 0.99 元/股 —— 差 10%。
+    total = out['cash_dividend_total']
+    shares = out['total_shares']
+    if total and shares and out['cash_per_share']:
+        implied = total / shares
+        if implied > 0 and abs(implied - out['cash_per_share']) / implied > 0.02:
+            out['cash_per_share'] = round(implied, 6)
+            out['cash_per_10_shares'] = round(implied * 10, 6)
     return out
 
 

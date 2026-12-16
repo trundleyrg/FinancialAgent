@@ -108,14 +108,20 @@ def test_get_all_financial_data_returns_empty_when_year_absent():
 
 
 def test_resolve_available_period_prefers_latest_quarter():
-    """可用期间选择:H1 > Q3 > Q1(按报告期覆盖的时间从长到短)。
+    """可用期间选择按**三表口径**的覆盖时间从长到短:FY > Q3 > H1 > Q1。
 
-    H1(1-6月)覆盖 6 个月,比 Q3(7-9月单季)和 Q1(1-3月)都长。
+    ⚠️ 三表里 Q3 是 **1-9 月累计数**(不是 7-9 月单季 —— 单季数在
+    ``quarterly_financial_metrics`` 的 scope='CURRENT' 里)。所以 Q3 覆盖
+    9 个月,比 H1 的 6 个月长,应排在 H1 前面。
+    实测 600285 2026:三表 Q3 营收 31.40 亿 = KPI 的 YTD,单季只有 9.92 亿。
+    按「Q3 只有 3 个月」排序会让多年序列退到 H1,白丢 3 个月数据。
     """
     from src.tools.db_tools import _PERIOD_FALLBACK_ORDER, _resolve_available_period
 
-    assert _PERIOD_FALLBACK_ORDER == ("H1", "Q3", "Q1", "FY")
-    # 有 H1 就用 H1
+    assert _PERIOD_FALLBACK_ORDER == ("FY", "Q3", "H1", "Q1")
+    # 有 H1 和 Q3 → Q3(9 个月 > 6 个月)
+    assert _resolve_available_period(2026, {"H1", "Q3"}) == "Q3"
+    # 有 H1 和 Q1 → H1
     assert _resolve_available_period(2026, {"H1", "Q1"}) == "H1"
     # 只有 Q3/Q1 → Q3(时间更近)
     assert _resolve_available_period(2026, {"Q3", "Q1"}) == "Q3"
@@ -123,6 +129,27 @@ def test_resolve_available_period_prefers_latest_quarter():
     assert _resolve_available_period(2026, {"FY"}) == "FY"
     # 空 → None
     assert _resolve_available_period(2026, set()) is None
+
+
+def test_multi_year_prefers_q3_over_h1_for_three_statements():
+    """多年查询:同年有 H1 和 Q3 时取 **Q3**(1-9 月累计,覆盖更长)。
+
+    场景:2026-12 做 2026 年中分析,当年已有 Q3 季报(1-9 月累计),
+    比 H1(1-6 月)新 3 个月。
+    """
+    repo = _FakeRepo({
+        (2026, "H1"): {"operating_revenue": 2_147_977_056.01},
+        (2026, "Q3"): {"operating_revenue": 3_139_954_050.52},
+    })
+    with _patch_repos(repo):
+        out = db_tools.get_multi_year_financial_data(
+            company_name="河南羚锐制药股份有限公司",
+            start_year=2026, end_year=2026,
+            period="H1", stock_code="600285",
+        )
+    assert out["2026"]["consolidated_income_statement"]["operating_revenue"] == 3_139_954_050.52
+    queried = {(c["year"], c["period"]) for c in repo.calls}
+    assert (2026, "Q3") in queried, f"2026 应按 Q3 查,实际查了 {queried}"
 
 
 def test_get_multi_year_uses_best_available_period_per_year():

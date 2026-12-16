@@ -64,6 +64,22 @@ def test_dividend_stability_years_unknown_stock_is_zero():
     assert compute_dividend_stability_years("999999", 2024, "FY") == 0
 
 
+def test_dividend_stability_years_skips_current_year_in_mid_year_analysis():
+    """年中分析:当年的年度分配还没公告 → 跳过当年,不打断连续计数。
+
+    分红公告在次年发布,所以分析 2026 年时 2026 的年度分配必然还没公告。
+    那不是「断档」,只是「还没到」—— 直接 break 会让连续年限算成 0。
+    实测 600285 2026:2026 无分配事件 → 修复前算成 0 年,修复后 10 年。
+    """
+    years = compute_dividend_stability_years("600285", 2026, "Q3")
+    assert years >= 9, f"年中分析应跳过当年继续往前数,实际 {years}"
+
+    # 同样条件下,完整年度(FY)分析不做跳过 —— FY 的分红从年报预案就能拿到,
+    # 查不到就是真断档。
+    fy_years = compute_dividend_stability_years("600285", 2025, "FY")
+    assert fy_years >= 9
+
+
 # ----- share_structure fetcher -----
 
 def test_fetch_share_structure_000423_local_derivation_disabled():

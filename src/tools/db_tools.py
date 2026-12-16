@@ -61,15 +61,17 @@ def _resolve_statement(name: str) -> str:
     raise ValueError(f"未知 statement: {name}")
 
 
-# 报告期回退顺序:当指定期间查不到时,退到该年实际可用的最新期间。
+# 报告期回退顺序:当指定期间查不到时,退到该年实际可用的期间。
 #
-# 排序依据是**报告期覆盖的时间长度**(从长到短):
-#   H1(1-6月,6个月) > Q3(7-9月,3个月) > Q1(1-3月,3个月) > FY(1-12月,12个月)
+# 排序依据是**三表口径下该报告期覆盖的时间长度**(从长到短):
+#   FY(1-12月,12个月) > Q3(1-9月,9个月) > H1(1-6月,6个月) > Q1(1-3月,3个月)
 #
-# 注意 FY 排最后:它是"指定期间查不到"的兜底目标之一,但如果 FY 真的存在,
-# 第一次查询(FY)就命中了,根本走不到回退。
-# Q3 排在 Q1 前面:Q3 更接近当前时点,信息更新鲜。
-_PERIOD_FALLBACK_ORDER = ("H1", "Q3", "Q1", "FY")
+# ⚠️ 关键:三表里 Q3 是**1-9 月累计数**,不是 7-9 月单季(单季数在
+# ``quarterly_financial_metrics`` 的 scope='CURRENT' 里)。见 CLAUDE.md
+# 「报告期口径」一节。实测 600285 2026:三表 Q3 营收 31.40 亿 = KPI 的 YTD 值,
+# 而单季只有 9.92 亿 —— 按「Q3 覆盖 3 个月」排序会让多年序列退到 H1,
+# 白丢 3 个月数据。
+_PERIOD_FALLBACK_ORDER = ("FY", "Q3", "H1", "Q1")
 
 
 def _resolve_available_period(
@@ -290,9 +292,10 @@ def get_multi_year_financial_data(
         available = _list_available_periods(code, name, y)
         if not available:
             continue
-        # 优先 FY(年报口径最完整),其次按覆盖时间长的季报
+        # 优先 FY(年报口径最完整),其次按**三表口径**覆盖时间从长到短:
+        # Q3(1-9月累计,9个月) > H1(1-6月,6个月) > Q1(1-3月,3个月)
         chosen = next(
-            (p for p in ("FY", "H1", "Q3", "Q1") if p in available),
+            (p for p in ("FY", "Q3", "H1", "Q1") if p in available),
             None,
         )
         if chosen is None:
