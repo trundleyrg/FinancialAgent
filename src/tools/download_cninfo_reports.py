@@ -639,27 +639,38 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
 
     Returns:
         {'cash_per_share': float, 'cash_per_10_shares': float,
-         'total_shares': int | None, 'event_date': str | None}
+         'total_shares': int | None, 'event_date': str | None,
+         'record_date': str | None}
     """
     import re
     import pdfplumber  # type: ignore
     text = ""
     with pdfplumber.open(pdf_path) as pdf:
-        # 读前 6 页并逐页检查是否已拿到「现金分红总额」。
+        # 逐页读,直到**同时**拿到「现金分红总额」和「股权登记日」再停。
+        #
+        # 早先的实现一拿到总额就 break —— 但实测东阿阿胶的公告里,
+        # 总额在第 1 页、股权登记日在第 2 页,于是登记日全丢,
+        # event_date 落库成 1900-01-01(25/25 条),报告里看不出
+        # 「哪年的分红是哪年公告的」。
         # 原实现只看前 3 页且遇到"现金红利+股权登记/总股本"就 break,
         # 万一总额句在更后面就漏掉 —— 分红率会退回到
         # 「每10股派息 × 年末总股本」的反推口径(偏大)。
-        # 实测东阿阿胶/羚锐制药的公告总额都在前 3 页内,这里是稳健性冗余。
-        for page in pdf.pages[:6]:
+        _DATE_RE = (
+            r"股权登记日[为是]?[:：]?\s*(\d{4})\s*[年\-]\s*(\d{1,2})\s*[月\-]\s*(\d{1,2})"
+        )
+        for page in pdf.pages[:8]:
             t = page.extract_text() or ""
             text += t + "\n"
-            # 已拿到「总额」就可以停(它是最权威的分子)
-            if _extract_dividend_total(text) is not None:
+            has_total = _extract_dividend_total(text) is not None
+            has_date = bool(re.search(_DATE_RE, text)) or bool(
+                re.search(_DATE_RE, re.sub(r"\s+", "", text))
+            )
+            if has_total and has_date:
                 break
 
     out: dict = {
         'cash_per_share': None, 'cash_per_10_shares': None,
-        'total_shares': None, 'event_date': None,
+        'total_shares': None, 'event_date': None, 'record_date': None,
         'cash_dividend_total': None,   # 公告披露的现金分红总额(元)——权威分子
         'dividend_kind': 'annual',     # 'annual' 年度分配 / 'interim' 半年度分配
     }
@@ -684,7 +695,9 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
         if m:
             shares, per = int(m.group(1)), float(m.group(2))
             out['cash_per_share'] = round(per / shares, 4)
-            out['cash_per_10_shares'] = round(out['cash_per_share'] * 10, 4)
+            # 每 10 股派息直接从原值算,不要拿已舍入的每股值 × 10 ——
+            # 那会再舍一次(实测 000423 2022:11.780936 → 1.1781 → 11.781)。
+            out['cash_per_10_shares'] = round(per / shares * 10, 6)
     if m and out['cash_per_share'] is None:
         out['cash_per_share'] = float(m.group(1))
         out['cash_per_10_shares'] = round(out['cash_per_share'] * 10, 4)
@@ -714,12 +727,22 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
     if m:
         out['total_shares'] = int(m.group(1).replace(',', ''))
 
-    # 5. 股权登记日
-    m = re.search(
-        r"股权登记日[为是:：]?\s*(\d{4})[年\-](\d{1,2})[月\-](\d{1,2})", text
-    )
+    # 5. 股权登记日 → record_date
+    #
+    # 公告里的写法有三种,都要认(实测 000423):
+    #   「本次权益分派股权登记日为：2017年7月17日」    (无空格)
+    #   「本次权益分派股权登记日为：2018 年 8 月 8 日」 (全空格)
+    #   「本次权益分派股权登记日为：2019年 8月 14 日」  (混合)
+    # 原正则 `[为是:：]?` 只允许**一个**可选字符,遇到「为：」两个字符就匹配失败。
+    # 匹配失败时再去**去掉所有空白**的文本上找 —— PDF 换行会把日期拆到两行。
+    m = re.search(_DATE_RE, text)
+    if not m:
+        flat = re.sub(r"\s+", "", text)
+        m = re.search(_DATE_RE, flat)
     if m:
-        out['event_date'] = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+        out['record_date'] = (
+            f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+        )
 
     # 6. "现金分红总额为 X 元" → 权威分子(避免用「每10股 × 年末总股本」反推)
     out['cash_dividend_total'] = _extract_dividend_total(text)
@@ -809,11 +832,13 @@ def persist_dividend_to_db(
             row_id = existing[0]
             db._duckdb_conn.execute(
                 "UPDATE capital_change_events SET "
-                " company_name=?, event_date=?, cash_per_10_shares=?, total_shares=?, "
+                " company_name=?, event_date=?, record_date=?, "
+                " cash_per_10_shares=?, total_shares=?, "
                 " cash_dividend_total=COALESCE(?, cash_dividend_total), "
                 " source=?, scheme_description=?, updated_at=CURRENT_TIMESTAMP "
                 "WHERE id=?",
                 [company_name, ev.get('event_date') or '1900-01-01',
+                 ev.get('record_date'),
                  cps10 or 0.0, total_shares, total_amt, source, scheme, row_id],
             )
             updated += 1
@@ -823,10 +848,11 @@ def persist_dividend_to_db(
         db._duckdb_conn.execute(
             "INSERT INTO capital_change_events "
             "(company_name, stock_code, report_year, report_period, "
-            " event_type, event_date, cash_per_10_shares, total_shares, "
+            " event_type, event_date, record_date, cash_per_10_shares, total_shares, "
             " cash_dividend_total, dividend_kind, source, scheme_description) "
-            "VALUES (?, ?, ?, 'FY', 'cash_dividend', ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, 'FY', 'cash_dividend', ?, ?, ?, ?, ?, ?, ?, ?)",
             [company_name, stock_code, ry, ev.get('event_date') or '1900-01-01',
+             ev.get('record_date'),
              cps10 or 0.0, total_shares, total_amt, kind, source, scheme],
         )
         inserted += 1
@@ -869,6 +895,10 @@ def query_dividend_announcements_and_persist(
         info = _extract_dividend_from_pdf(str(local))
         info['report_year'] = ann['year']
         info['announcement_title'] = ann['title']
+        # event_date = **公告发布日**(巨潮接口给的 time_str)——
+        # 这才是「哪年的分红是哪年公告的」的那个日期。
+        # 之前这里存的是 PDF 里的股权登记日,解析失败就落成 1900-01-01。
+        info['event_date'] = ts.date().isoformat()
         # 分配性质(年度/半年度)—— 决定 dedup 时能否与同年另一笔共存
         info['dividend_kind'] = ann.get('dividend_kind') or 'annual'
         events.append(info)

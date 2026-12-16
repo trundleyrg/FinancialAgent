@@ -44,6 +44,10 @@ YI = 1e8  # 元 → 亿元
 # 现金分红事件类型(与 tools._sum_dividend_from_events 同口径)
 _CASH_EVENT_TYPES = ("cash_dividend", "combination")
 
+# 报告期 → 该期覆盖的月份数(用于净利年化)。
+# FY=12、H1=6、Q3=9、Q1=3。
+_PERIOD_MONTHS = {"FY": 12, "H1": 6, "Q3": 9, "Q1": 3}
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # 基础工具
@@ -257,6 +261,149 @@ def _split_label(bonus: float, capitalized: float) -> str:
     return "无"
 
 
+def _announcement_year(events: List[Dict[str, Any]]) -> Optional[str]:
+    """该年度分红的**公告年份**(字符串)。
+
+    年度分配通常在**次年**公告实施 ——「2025 年年度权益分派实施公告」发布于
+    2026 年年中,分的是 2025 年的利润。所以「分红属于哪一年」与「分红是哪年
+    公告的」是两个不同的年份,报告里要能看出这个时间差。
+
+    优先取年度分配(``dividend_kind='annual'``)的公告年;没有年度分配
+    (只有中期分配)时取所有现金事件里最晚的公告年。
+
+    解析不出公告日期(老数据 event_date 是 1900-01-01)时返回 None。
+    """
+    annual_years: List[str] = []
+    all_years: List[str] = []
+    for ev in events or []:
+        if ev.get("event_type") not in _CASH_EVENT_TYPES:
+            continue
+        raw = str(ev.get("event_date") or "")
+        if len(raw) < 4 or not raw[:4].isdigit():
+            continue
+        year = raw[:4]
+        if raw.startswith("1900"):
+            continue  # 老数据的占位日期
+        all_years.append(year)
+        if ev.get("dividend_kind") == "annual":
+            annual_years.append(year)
+    if annual_years:
+        return max(annual_years)
+    if all_years:
+        return max(all_years)
+    return None
+
+
+def _estimate_current_dividend(
+    years: List[str],
+    summary_in: Dict[str, Dict[str, Any]],
+    events: Dict[str, List[Dict[str, Any]]],
+    payout: Dict[str, Optional[float]],
+    net_profit: Dict[str, Optional[float]],
+    shares: Dict[str, Optional[float]],
+    current_price: Optional[float],
+    fy_set: set,
+) -> Optional[Dict[str, Any]]:
+    """预估**当年**的分红与股息率(年度分配尚未公告时)。
+
+    背景:分红公告是次年公布的 —— 「2025 年年度权益分派实施公告」发布于
+    2026 年年中,分的是 2025 年的利润。所以分析 2026 年时,2026 的**年度
+    分配还没公告**,手上只有中期分配(分 2026 上半年的利润)。此时:
+    - 已公告部分:中期分配(已派)
+    - 未公告部分:年度分配(要等次年年中才公告)
+
+    本函数用**前一个分红完整的完整年度**的分红率作基准,给出一个预估:
+    - 当期口径:预估分红 = 分红率 × 当期净利(该期间能分多少)
+    - 年化口径:预估分红 = 分红率 × 年化净利(当期净利 × 12 / 当期月数)
+
+    两个口径都给出:当期口径回答「这段时间能分多少」,年化口径回答
+    「按全年看股息率多少」—— 股息率本身是年度口径,年化才是可比的那个。
+
+    触发条件:窗口内最新年份**没有 annual(年度分配)事件** —— 即年度分配
+    尚未公告(或还没入库)。已有 annual 事件时不做预估(实际数已到手)。
+
+    Returns:
+        预估 dict;不需要预估时返回 None。
+    """
+    if not years or current_price is None or current_price <= 0:
+        return None
+    target = years[-1]
+    target_events = events.get(target) or []
+    if any(e.get("dividend_kind") == "annual" for e in target_events):
+        return None  # 年度分配已公告,实际数已到手
+
+    # 基准年:最近一个**完整年度**且净利为正(能算出分红率)
+    basis: Optional[str] = None
+    for y in reversed(years[:-1]):
+        if y not in fy_set:
+            continue
+        if net_profit.get(y) is not None and net_profit[y] > 0:
+            basis = y
+            break
+    if basis is None:
+        return None  # 没有可参考的前一年,无从估计
+
+    # 基准分红率(%):前一年分红总额 ÷ 前一年归母净利。
+    # 前一年没分红(或有亏损,比率算不出)→ 记 0 → 预估为 0
+    # (用户口径:「如果没有分红,那就是 0」)。
+    basis_ratio_pct = payout.get(basis) or 0.0
+    basis_ratio = basis_ratio_pct / 100.0
+
+    target_np = net_profit.get(target)
+    if target_np is None or target_np <= 0:
+        return None  # 当期无净利,无从估计
+
+    # 总股本:用当年值;缺则用基准年值
+    share_count = shares.get(target) or shares.get(basis)
+    if not share_count or share_count <= 0:
+        return None
+
+    period = _period_of(summary_in, target)
+    months = _PERIOD_MONTHS.get(period, 12)
+    annual_factor = (12.0 / months) if months else 1.0
+
+    dividend_period = target_np * basis_ratio          # 当期口径(元)
+    dividend_annual = dividend_period * annual_factor  # 年化口径(元)
+
+    def _dps(amount: float) -> Optional[float]:
+        return amount / share_count if share_count else None
+
+    def _yield(amount: float) -> Optional[float]:
+        dps = _dps(amount)
+        if dps is None or current_price <= 0:
+            return None
+        return dps / current_price * 100.0
+
+    return {
+        "target_year": target,
+        "target_period": period,
+        "basis_year": basis,
+        "basis_payout_ratio_pct": _r(basis_ratio_pct, 2),
+        "basis_note": (
+            f"{basis} 年分红率 {_r(basis_ratio_pct, 2)}%"
+            f"(该年分红总额 ÷ 归母净利润)"
+        ),
+        "annualization_factor": round(annual_factor, 4),
+        "annualization_note": (
+            f"{period} 覆盖 {months} 个月,年化系数 12/{months} = "
+            f"{annual_factor:.2f}(假设各期间净利均匀分布)"
+            if annual_factor != 1.0 else "完整年度,无需年化"
+        ),
+        "estimate_note": (
+            "以上均为预估,实际分红以公司公告为准。"
+        ),
+        "target_net_profit_yi": _r(_yi(target_np)),
+        "annualized_net_profit_yi": _r(_yi(target_np * annual_factor)),
+        "estimated_dividend_total_yi": _r(_yi(dividend_period)),
+        "estimated_dividend_total_annual_yi": _r(_yi(dividend_annual)),
+        "estimated_dps": _r(_dps(dividend_period), 4),
+        "estimated_dps_annual": _r(_dps(dividend_annual), 4),
+        "estimated_dividend_yield_pct": _r(_yield(dividend_period)),
+        "estimated_dividend_yield_annual_pct": _r(_yield(dividend_annual)),
+        "current_price": current_price,
+    }
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 主题一:分红持续性
 # ──────────────────────────────────────────────────────────────────────────────
@@ -267,6 +414,7 @@ def compute_dividend_sustainability(
     events_by_year: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     shares_by_year: Optional[Dict[str, float]] = None,
     debt_by_year: Optional[Dict[str, Dict[str, Any]]] = None,
+    current_price: Optional[float] = None,
 ) -> Dict[str, Any]:
     """算「分红能不能持续」的三组指标:连续性 / 支付能力 / 分红来源。
 
@@ -279,9 +427,11 @@ def compute_dividend_sustainability(
             ``capital_change_events``;event 字段见 tools.query_dividend_events_by_year。
         shares_by_year: ``{year_str: total_shares}``,用于把每 10 股派息反推成总额。
         debt_by_year: ``{year_str: 合并资产负债表 dict}``,用于算有息负债变动。
+        current_price: 当前股价(元/股)。给了才会算「当年分红预估」的股息率
+            (没有价格就算不出股息率,预估整体不产出)。
 
     Returns:
-        ``{"summary": {...}, "by_year": [...]}``,见模块 docstring。
+        ``{"summary": {...}, "by_year": [...], "estimate": {...} | None}``。
     """
     summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
     years = _years(summary_in)
@@ -301,6 +451,7 @@ def compute_dividend_sustainability(
     dps: Dict[str, Optional[float]] = {}             # 元/股
     split: Dict[str, str] = {}
     interim_years: List[str] = []
+    announce_years: Dict[str, Optional[str]] = {}    # 该年度分红的公告年
 
     for y in years:
         evs = events.get(y) or []
@@ -345,6 +496,12 @@ def compute_dividend_sustainability(
 
         if any(e.get("dividend_kind") == "interim" for e in evs):
             interim_years.append(y)
+
+        # 该年度分红的**公告年份** —— 年度分配通常在次年公告实施
+        # (实测 000423:2025 年度分配公告于 2026-05-18)。
+        # 列出它,读者一眼能看出「哪年的分红是哪年公告的」。
+        announce_year = _announcement_year(evs)
+        announce_years[y] = announce_year
 
     has_dividend = {y: (dividend_total[y] or 0.0) > 0 for y in years}
     # 断档年份:只看**完整年度**。年中分析时当年年度分配可能还没公告
@@ -464,6 +621,7 @@ def compute_dividend_sustainability(
         {
             "年份": y,
             "报告期": _period_of(summary_in, y),
+            "公告年": announce_years.get(y),
             "每股分红(元)": _r(dps[y], 4),
             "分红总额(亿元)": _r(_yi(dividend_total[y])),
             "分红率(%)": _r(payout[y]),
@@ -512,7 +670,13 @@ def compute_dividend_sustainability(
         "share_change_pct_by_year": {y: _r(share_change[y]) for y in years},
     }
 
-    return {"summary": summary, "by_year": by_year}
+    # ── 当年分红预估(年度分配尚未公告时) ────────────────────────────────────
+    estimate = _estimate_current_dividend(
+        years, summary_in, events, payout, net_profit, shares,
+        current_price, fy_set,
+    )
+
+    return {"summary": summary, "by_year": by_year, "estimate": estimate}
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -734,12 +898,17 @@ def compute_sustainability(
     events_by_year: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     shares_by_year: Optional[Dict[str, float]] = None,
     debt_by_year: Optional[Dict[str, Dict[str, Any]]] = None,
+    current_price: Optional[float] = None,
 ) -> Dict[str, Any]:
     """两个主题一起算,返回 ``{window, dividend_sustainability, operating_stability}``。
 
     ``window`` 里带 ``period_by_year``(每年实际用的报告期)和
     ``partial_period_years``(不完整期间的年份)—— LLM 据此知道哪些年份
     不能当全年数据解读。
+
+    Args:
+        current_price: 当前股价(元/股),用于算「当年分红预估」的股息率。
+            不给则不产出预估。
     """
     summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
     years = _years(summary_in)
@@ -758,6 +927,7 @@ def compute_sustainability(
         },
         "dividend_sustainability": compute_dividend_sustainability(
             multi_year_summary, events_by_year, shares_by_year, debt_by_year,
+            current_price=current_price,
         ),
         "operating_stability": compute_operating_stability(
             multi_year_summary, debt_by_year,

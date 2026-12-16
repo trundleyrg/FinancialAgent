@@ -357,14 +357,6 @@ def run(
             except Exception as exc:
                 logger.warning("多年分红事件/总股本查询失败: %s", exc)
 
-        try:
-            facts = compute_sustainability(
-                multi_year_summary, events_by_year, shares_by_year, debt_by_year,
-            )
-        except Exception as exc:
-            logger.warning("持续性/稳定性指标计算失败: %s", exc)
-            facts = {}
-
         # 2. 计算分析指标
         profitability = calculate_profitability(income_statement, balance_sheet)
         liquidity = calculate_liquidity(balance_sheet)
@@ -452,6 +444,17 @@ def run(
             dividend_info["interest_debt_ratio"] = latest_interest_ratio
         if latest_interest_debt is not None:
             dividend_info["interest_bearing_debt"] = latest_interest_debt
+
+        # 1d. 算「分红持续性 + 经营稳定性」事实指标。
+        # 放在取到股价之后 —— 「当年分红预估」要用 current_price 算股息率。
+        try:
+            facts = compute_sustainability(
+                multi_year_summary, events_by_year, shares_by_year, debt_by_year,
+                current_price=current_price,
+            )
+        except Exception as exc:
+            logger.warning("持续性/稳定性指标计算失败: %s", exc)
+            facts = {}
 
         analysis_metrics = {
             "profitability": profitability,

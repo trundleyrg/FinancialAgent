@@ -199,6 +199,85 @@ def _write_minimal_pdf(path, text):
     doc.close()
 
 
+def _write_two_page_pdf(path, page1_text, page2_text):
+    """写一个两页 PDF(总额在第 1 页、股权登记日在第 2 页 —— 实测公告的排版)。"""
+    import fitz
+    doc = fitz.open()
+    for text in (page1_text, page2_text):
+        page = doc.new_page()
+        page.insert_textbox(
+            fitz.Rect(20, 20, 580, 780),
+            text,
+            fontsize=9,
+            fontname="china-s",
+        )
+    doc.save(str(path))
+    doc.close()
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 股权登记日提取(公告时点)
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# 实测东阿阿胶公告的写法有三种,都要认:
+#   「本次权益分派股权登记日为：2017年7月17日」    (无空格)
+#   「本次权益分派股权登记日为：2018 年 8 月 8 日」 (全空格)
+#   「本次权益分派股权登记日为：2019年 8月 14 日」  (混合)
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("本次权益分派股权登记日为：2017年7月17日", "2017-07-17"),
+        ("本次权益分派股权登记日为：2018 年 8 月 8 日", "2018-08-08"),
+        ("本次权益分派股权登记日为：2019年 8月 14 日", "2019-08-14"),
+        ("股权登记日:2020-07-15", "2020-07-15"),
+    ],
+)
+def test_extract_record_date_variants(tmp_path, line, expected):
+    """三种公告写法 + 短横线格式,都要抽出股权登记日。"""
+    pdf = tmp_path / "ann.pdf"
+    _write_minimal_pdf(pdf, line)
+    out = _extract_dividend_from_pdf(str(pdf))
+    assert out["record_date"] == expected
+
+
+def test_extract_reads_second_page_for_record_date(tmp_path):
+    """总额在第 1 页、股权登记日在第 2 页 —— 两页都要读。
+
+    早先的实现一拿到「现金分红总额」就 break,登记日在第 2 页时被漏掉 →
+    落库成 1900-01-01(实测 25/25 条全丢),报告里看不出
+    「哪年的分红是哪年公告的」。
+    """
+    pdf = tmp_path / "ann.pdf"
+    _write_two_page_pdf(
+        pdf,
+        TEXT_2024_ANNUAL,
+        "三、股权登记日与除权除息日\n"
+        "本次权益分派股权登记日为：2025年6月4日，除权除息日为：2025年6月5日。\n",
+    )
+    out = _extract_dividend_from_pdf(str(pdf))
+    assert out["cash_dividend_total"] == pytest.approx(817_850_566.48, rel=1e-9)
+    assert out["record_date"] == "2025-06-04"
+
+
+def test_extract_per10_shares_not_lost_when_total_on_first_page(tmp_path):
+    """总额在第 1 页时,后面的「每 10 股派 X 元」也要读到。
+
+    实测 000423 2022 年度公告:早先因为早退,每 10 股派息抽成 0,
+    导致「连续分红年限」把派了钱的年份误判成断档。
+    """
+    pdf = tmp_path / "ann.pdf"
+    _write_two_page_pdf(
+        pdf,
+        "本次权益分派方案为：现金分红总额为758,664,982.92元。\n",
+        "向全体股东每10股派发现金红利11.780936元（含税）。\n",
+    )
+    out = _extract_dividend_from_pdf(str(pdf))
+    assert out["cash_per_10_shares"] == pytest.approx(11.780936, rel=1e-6)
+    assert out["cash_dividend_total"] == pytest.approx(758_664_982.92, rel=1e-9)
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 分红率计算:优先用现金分红总额
 # ──────────────────────────────────────────────────────────────────────────────

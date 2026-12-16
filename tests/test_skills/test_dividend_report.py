@@ -159,7 +159,21 @@ def test_report_dividend_table_columns():
     for col in DIVIDEND_COLS:
         assert col in md, f"分红持续性逐年表应含列「{col}」"
     # 2020:3.0/10 × 6.4 亿股 = 1.92 亿;每股分红 0.30 元;报告期 FY
-    assert "| 2020 | FY | 0.30 | 1.92 | 480.00 |" in md
+    assert "| 2020 | FY |" in md
+    assert "| 0.30 | 1.92 | 480.00 |" in md
+
+
+def test_report_shows_announcement_year_column():
+    """逐年表要有「公告年」列 —— 年度分配通常在次年公告,读者要看得见这个时差。"""
+    facts = _facts()
+    facts["dividend_sustainability"]["by_year"][0]["公告年"] = "2021"
+    md = build_dividend_report(
+        _RESULT, facts=facts, company_name="X", stock_code="000001",
+        report_year=2021,
+    )
+    assert "公告年" in md
+    assert "| 2021 |" in md
+    assert "公告实施年份" in md, "口径说明要解释「公告年」与「年份」的差别"
 
 
 def test_report_operating_tables_columns():
@@ -222,6 +236,53 @@ def test_report_payout_buckets_shown_in_summary():
     assert "| 分红率 >100% 但现金流覆盖不住(是劣势) | 2023 |" in md
     # 口径说明里要讲清这条规则
     assert "本身不是风险信号" in md
+
+
+def test_report_estimate_section_shows_basis_and_yields():
+    """当年分红预估 section 必须写明采用的基准年、分红比例、两个口径的股息率。"""
+    facts = _facts()
+    facts["dividend_sustainability"]["estimate"] = {
+        "target_year": "2026",
+        "target_period": "H1",
+        "basis_year": "2025",
+        "basis_payout_ratio_pct": 100.0,
+        "basis_note": "2025 年分红率 100.0%(该年分红总额 ÷ 归母净利润)",
+        "annualization_factor": 2.0,
+        "annualization_note": "H1 覆盖 6 个月,年化系数 12/6 = 2.00(假设各期间净利均匀分布)",
+        "estimate_note": "以上均为预估,实际分红以公司公告为准。",
+        "target_net_profit_yi": 8.60,
+        "annualized_net_profit_yi": 17.21,
+        "estimated_dividend_total_yi": 8.60,
+        "estimated_dividend_total_annual_yi": 17.21,
+        "estimated_dps": 1.3438,
+        "estimated_dps_annual": 2.6875,
+        "estimated_dividend_yield_pct": 2.78,
+        "estimated_dividend_yield_annual_pct": 5.55,
+        "current_price": 48.39,
+    }
+    md = build_dividend_report(
+        _RESULT, facts=facts, company_name="X", stock_code="000001",
+        report_year=2026, report_period="H1",
+    )
+    assert "### 当年分红预估" in md
+    assert "年度分配尚未公告" in md
+    # 采用的分红比例 + 基准年
+    assert "| 采用基准年 | 2025 |" in md
+    assert "| 采用的分红比例(%) | 100.00 |" in md
+    # 两个口径的股息率都要有
+    assert "| **预估股息率 - 当期口径(%)** | **2.78** |" in md
+    assert "| **预估股息率 - 年化口径(%)** | **5.55** |" in md
+    # 年化系数与说明
+    assert "| 年化系数(倍) | 2.00 |" in md
+    assert "年化系数 12/6" in md
+    # 明确标注是预估
+    assert "以上均为预估" in md
+
+
+def test_report_no_estimate_section_when_estimate_absent():
+    """没有预估(年度分配已公告)→ 不渲染该 section。"""
+    md = _build()
+    assert "### 当年分红预估" not in md
 
 
 def test_report_missing_facts_shows_placeholders():

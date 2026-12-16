@@ -12,7 +12,17 @@
     cash==0 且 bonus>0           → bonus_share
     cash==0 且 capitalized>0     → capitalized_share
     都有                          → combination
+
+**年份口径(重要)**：``report_year`` 必须是**利润归属年**(这笔分红分的是哪一年的
+利润),不是公告年 —— 「2025 年年度权益分派实施公告」发布于 2026 年年中,分的是
+2025 年的利润。巨潮的「报告时间」字段给的正是利润归属年,东财没有这个信息
+(只有公告日期),所以:
+    - 匹配上巨潮 → 用巨潮的报告时间 ✓
+    - 匹配不上巨潮 → **不写这条事件**(见 ``_merge_cninfo_meta``)。
+      宁可少一条(分析会明显降级:连续分红年限 0),也不要写错年份 ——
+      错年份会让分红率算错,而且是静默的。
 """
+import re
 from datetime import date
 from typing import Any, Dict, List, Optional
 
@@ -69,6 +79,117 @@ def _infer_event_type(cash: float, bonus: float, capitalized: float) -> str:
     if has_cash or has_bonus or has_capitalized:
         return "combination"
     return "cash_dividend"
+
+
+def _parse_cninfo_payout_per_10(text: Any) -> Optional[float]:
+    """从巨潮「派息比例」解析每 10 股派息额(元)。
+
+    实测有三种写法,都要认:
+        '11.6'              (裸数字 —— 巨潮「派息比例」列的实际形态)
+        '10派11.6元(含税)'    (说明式)
+        '10转2派1.5元'        (送转 + 派现)
+
+    解析不出 → None。
+
+    用途:东财的「派息」列本身就是每 10 股派息(float),可以拿它跟巨潮的
+    派息比例做**二次匹配** —— 日期对不上时(东财记的是预案/公告日,巨潮记的是
+    实施公告日)仍能对上同一笔分配,从而拿到正确的利润归属年。
+    """
+    if text is None or (isinstance(text, float) and pd.isna(text)):
+        return None
+    s = str(text).strip()
+    if not s:
+        return None
+    # '10派11.6元(含税)' / '10转2派1.5元'
+    m = re.search(r"派\s*([0-9]*\.?[0-9]+)\s*元", s)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+    # 裸数字:'11.6'
+    if re.fullmatch(r"[0-9]*\.?[0-9]+", s):
+        try:
+            return float(s)
+        except ValueError:
+            return None
+    return None
+
+
+def _merge_cninfo_meta(
+    events: List[Dict[str, Any]],
+    cn_rows: List[Dict[str, Any]],
+    stock_code: str,
+) -> List[Dict[str, Any]]:
+    """把巨潮的元信息(报告时间/分红类型/派息日/登记日)合并进东财事件。
+
+    匹配顺序:
+    1. **公告日期**精确匹配(最可靠)
+    2. **每 10 股派息额**匹配(日期口径不同时的兜底)
+
+    合并后仍匹配不上巨潮的事件会被**丢弃**(只针对含现金的事件):
+    它的利润归属年无从确定,留着只能靠公告年猜 —— 猜错会让分红率算错,
+    而且是静默的。丢掉的会在日志里记一条。
+
+    Returns:
+        合并(并过滤)后的事件列表。
+    """
+    by_date: Dict[Any, Dict[str, Any]] = {}
+    by_amount: Dict[float, List[Dict[str, Any]]] = {}
+    for row in cn_rows:
+        ev_date = _to_date(row.get("实施方案公告日期"))
+        if ev_date:
+            by_date[(stock_code, ev_date)] = row
+        amount = _parse_cninfo_payout_per_10(row.get("派息比例"))
+        if amount is not None:
+            by_amount.setdefault(round(amount, 4), []).append(
+                {**row, "_event_date": ev_date}
+            )
+
+    kept: List[Dict[str, Any]] = []
+    dropped = 0
+    for ev in events:
+        ev_date = date.fromisoformat(ev["event_date"])
+        cn_match = by_date.get((stock_code, ev_date))
+        if cn_match is None:
+            # 二次匹配:按每 10 股派息额
+            amount = ev.get("cash_per_10_shares")
+            if amount is not None:
+                for cand in by_amount.get(round(float(amount), 4), []):
+                    cand_date = cand.get("_event_date")
+                    # 同额多次派息时取公告日期最接近的那条
+                    if cand_date is None:
+                        cn_match = cand
+                        break
+                    if abs((cand_date - ev_date).days) <= 120:
+                        cn_match = cand
+                        break
+        if cn_match is None:
+            if (ev.get("cash_per_10_shares") or 0) > 0:
+                dropped += 1
+                continue
+        else:
+            ev["report_year"] = _report_year_from_cninfo(
+                cn_match["报告时间"], ev_date,
+            )
+            if cn_match.get("实施方案分红说明"):
+                ev["scheme_description"] = str(cn_match["实施方案分红说明"])
+            pay = _to_date(cn_match.get("派息日"))
+            if pay:
+                ev["payment_date"] = pay.isoformat()
+            rec = _to_date(cn_match.get("股权登记日"))
+            if rec:
+                ev["record_date"] = rec.isoformat()
+            ev["source"] = "merged"
+        kept.append(ev)
+
+    if dropped:
+        logger.warning(
+            "东财分红事件有 %d 条未能从巨潮取得利润归属年,已丢弃"
+            "(宁可缺一条也不要写错年份 —— 错年份会静默算错分红率)",
+            dropped,
+        )
+    return kept
 
 
 def fetch_capital_change_events(
@@ -129,12 +250,9 @@ def fetch_capital_change_events(
             "scheme_description": None,
         })
 
-    cn_lookup: Dict[tuple, Dict[str, Any]] = {}
+    cn_rows: List[Dict[str, Any]] = []
     for _, row in df_cn_div.iterrows():
-        ev_date = _to_date(row.get("实施方案公告日期"))
-        if not ev_date:
-            continue
-        cn_lookup[(code, ev_date)] = {
+        cn_rows.append({
             "派息比例": row.get("派息比例"),
             "送股比例": row.get("送股比例"),
             "转增比例": row.get("转增比例"),
@@ -143,24 +261,10 @@ def fetch_capital_change_events(
             "派息日": row.get("派息日"),
             "股权登记日": row.get("股权登记日"),
             "实施方案分红说明": row.get("实施方案分红说明"),
-        }
+            "实施方案公告日期": row.get("实施方案公告日期"),
+        })
 
-    for ev in events:
-        ev_date = date.fromisoformat(ev["event_date"])
-        cn_match = cn_lookup.get((code, ev_date))
-        if cn_match:
-            ev["report_year"] = _report_year_from_cninfo(
-                cn_match["报告时间"], ev_date,
-            )
-            if cn_match["实施方案分红说明"]:
-                ev["scheme_description"] = str(cn_match["实施方案分红说明"])
-            pay = _to_date(cn_match["派息日"])
-            if pay:
-                ev["payment_date"] = pay.isoformat()
-            rec = _to_date(cn_match["股权登记日"])
-            if rec and not ev["record_date"]:
-                ev["record_date"] = rec.isoformat()
-            ev["source"] = "merged"
+    events = _merge_cninfo_meta(events, cn_rows, code)
 
     for _, row in df_em_allot.iterrows():
         ev_date = _to_date(row.get("公告日期"))

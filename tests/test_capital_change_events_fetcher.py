@@ -38,26 +38,83 @@ def _patch_ak(fixture_data):
 
 
 def test_fetch_returns_cash_dividend_events_with_left_join():
-    """Left-join: all eastmoney rows kept; cninfo enrichment upgrades matching rows."""
+    """巨潮匹配上的事件:source 升级为 merged,report_year 取巨潮的「报告时间」。
+
+    关键口径:report_year 是**利润归属年**,不是公告年。
+    夹具里这条是「2024-06-15 公告、派息 11.6 元」,巨潮给的报告时间是
+    「2023年报」→ report_year 必须是 2023(分的是 2023 年的利润)。
+    """
     fx = json.loads(FIXTURE.read_text(encoding="utf-8"))
     with _patch_ak(fx):
         events = fetch_capital_change_events("000423")
-    # Both eastmoney rows survive (left-join)
-    assert len(events) == 2
     by_date = {e["event_date"]: e for e in events}
-    # 2024-06-15 matches cninfo: source upgraded to "merged", report_year from cninfo
     matched = by_date["2024-06-15"]
     assert matched["event_type"] == "cash_dividend"
     assert matched["cash_per_10_shares"] == 11.6
     assert matched["report_year"] == 2023   # 来自 cninfo.报告时间 "2023年报"
     assert matched["ex_date"] == "2024-06-20"
     assert matched["source"] == "merged"
-    # 2023-06-15 has no cninfo match: source stays "eastmoney", report_year from event_date
-    unmatched = by_date["2023-06-15"]
-    assert unmatched["event_type"] == "cash_dividend"
-    assert unmatched["cash_per_10_shares"] == 7.8
-    assert unmatched["report_year"] == 2023   # fallback: event_date.year
-    assert unmatched["source"] == "eastmoney"
+
+
+def test_unmatched_cash_dividend_is_dropped_not_guessed():
+    """匹配不上巨潮的**现金**分红事件被丢弃,而不是拿公告年猜。
+
+    公告年 ≠ 利润归属年 ——「2025 年度分配」公告于 2026 年年中,分的是 2025
+    年的利润。猜错会让分红率静默算错,宁可少一条(分析会明显降级:
+    连续分红年限 0)也不要错值。
+    """
+    fx = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    with _patch_ak(fx):
+        events = fetch_capital_change_events("000423")
+    # 夹具里 2023-06-15 那条(派息 7.8)匹配不上巨潮 → 被丢弃
+    assert "2023-06-15" not in {e["event_date"] for e in events}
+    assert len(events) == 1
+
+
+def test_cash_dividend_matched_by_payout_amount_when_date_differs():
+    """日期对不上时,按「每 10 股派息额」二次匹配 → 仍能拿到正确的利润归属年。
+
+    场景:东财记的是预案公告日,巨潮记的是实施公告日,两者可能差几天/几周。
+    """
+    fx = {
+        "eastmoney_dividend": [
+            {"公告日期": "2024-06-03", "送股": 0.0, "转增": 0.0, "派息": 11.6,
+             "进度": "实施", "除权除息日": "2024-06-20",
+             "股权登记日": "2024-06-19", "红股上市日": None},
+        ],
+        "eastmoney_allotment": [],
+        "cninfo_dividend": [
+            {"实施方案公告日期": "2024-06-15", "分红类型": "年度分红",
+             "送股比例": "0.0", "转增比例": "0.0", "派息比例": "11.6",
+             "股权登记日": "2024-06-19", "除权日": "2024-06-20",
+             "派息日": "2024-06-20", "股份到账日": None,
+             "实施方案分红说明": "10派11.6元(含税)", "报告时间": "2023年报"},
+        ],
+        "cninfo_allotment": [],
+    }
+    with _patch_ak(fx):
+        events = fetch_capital_change_events("000423")
+    assert len(events) == 1, "按派息额应能匹配上,不该被丢弃"
+    assert events[0]["report_year"] == 2023
+    assert events[0]["source"] == "merged"
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("11.6", 11.6),                    # 裸数字(巨潮「派息比例」列的实际形态)
+        ("10派11.6元(含税)", 11.6),
+        ("10转2派1.5元", 1.5),
+        ("10送3转2派1元", 1.0),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_parse_cninfo_payout_per_10(raw, expected):
+    """巨潮「派息比例」的各种写法都要能解析出每 10 股派息额。"""
+    from src.tools.capital_change_fetcher import _parse_cninfo_payout_per_10
+
+    assert _parse_cninfo_payout_per_10(raw) == expected
 
 
 def test_fetch_returns_empty_when_no_data():
@@ -89,13 +146,20 @@ def test_fetch_infers_event_type_from_fields():
 
 
 def test_fetch_combines_cash_and_bonus():
+    """派现 + 送股的事件,能从巨潮拿到利润归属年就完整保留。"""
     fx = {
         "eastmoney_dividend": [
             {"公告日期": "2021-06-15", "送股": 3.0, "转增": 0.0, "派息": 5.0,
              "进度": "实施", "除权除息日": "2021-06-20", "股权登记日": "2021-06-19", "红股上市日": "2021-06-22"},
         ],
         "eastmoney_allotment": [],
-        "cninfo_dividend": [],
+        "cninfo_dividend": [
+            {"实施方案公告日期": "2021-06-15", "分红类型": "年度分红",
+             "送股比例": "10送3股", "转增比例": "0.0", "派息比例": "5.0",
+             "股权登记日": "2021-06-19", "除权日": "2021-06-20",
+             "派息日": "2021-06-20", "股份到账日": None,
+             "实施方案分红说明": "10送3股派5元(含税)", "报告时间": "2020年报"},
+        ],
         "cninfo_allotment": [],
     }
     with _patch_ak(fx):
@@ -103,25 +167,33 @@ def test_fetch_combines_cash_and_bonus():
     assert events[0]["event_type"] == "combination"
     assert events[0]["cash_per_10_shares"] == 5.0
     assert events[0]["bonus_shares_per_10"] == 3.0
+    assert events[0]["report_year"] == 2020
 
 
 def test_fetch_propagates_company_name_when_provided():
     """Passing company_name=... should stamp it onto every emitted event."""
     fx = {
         "eastmoney_dividend": [
-            {"公告日期": "2022-06-15", "送股": 0.0, "转增": 0.0, "派息": 6.0,
+            {"公告日期": "2022-06-15", "送股": 3.0, "转增": 0.0, "派息": 0.0,
              "进度": "实施", "除权除息日": "2022-06-20", "股权登记日": "2022-06-19", "红股上市日": "2022-06-22"},
             {"公告日期": "2023-06-15", "送股": 0.0, "转增": 0.0, "派息": 7.0,
              "进度": "实施", "除权除息日": "2023-06-20", "股权登记日": "2023-06-19", "红股上市日": "2023-06-22"},
         ],
         "eastmoney_allotment": [],
-        "cninfo_dividend": [],
+        "cninfo_dividend": [
+            {"实施方案公告日期": "2023-06-15", "分红类型": "年度分红",
+             "送股比例": "0.0", "转增比例": "0.0", "派息比例": "7.0",
+             "股权登记日": "2023-06-19", "除权日": "2023-06-20",
+             "派息日": "2023-06-20", "股份到账日": None,
+             "实施方案分红说明": "10派7元(含税)", "报告时间": "2022年报"},
+        ],
         "cninfo_allotment": [],
     }
     with _patch_ak(fx):
         events = fetch_capital_change_events(
             "000423", company_name="东阿阿胶",
         )
+    # 送股事件(无现金)保留;派现事件匹配上巨潮 → 保留
     assert len(events) == 2
     for ev in events:
         assert ev["company_name"] == "东阿阿胶", (
@@ -133,7 +205,7 @@ def test_fetch_defaults_company_name_to_empty_string():
     """When company_name is omitted, each event should default to empty string."""
     fx = {
         "eastmoney_dividend": [
-            {"公告日期": "2022-06-15", "送股": 0.0, "转增": 0.0, "派息": 6.0,
+            {"公告日期": "2022-06-15", "送股": 3.0, "转增": 0.0, "派息": 0.0,
              "进度": "实施", "除权除息日": "2022-06-20", "股权登记日": "2022-06-19", "红股上市日": "2022-06-22"},
         ],
         "eastmoney_allotment": [],

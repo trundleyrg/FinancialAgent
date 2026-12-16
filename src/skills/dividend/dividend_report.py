@@ -30,7 +30,7 @@ from src.skills.dividend.dividend_tools import (
 # 「报告期」列必须在最前面:年中分析时窗口最后一年是不完整期间
 # (如 2026 只有 H1),读者要一眼看到它不是全年数据。
 DIVIDEND_COLS: List[str] = [
-    "年份", "报告期", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
+    "年份", "报告期", "公告年", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
     "经营现金流覆盖(倍)", "自由现金流覆盖(倍)", "货币资金/分红(倍)",
     "筹资净额/分红(倍)", "拆股情况",
 ]
@@ -149,6 +149,55 @@ def _render_points(items: Any) -> List[str]:
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+def _render_estimate(est: Dict[str, Any]) -> List[str]:
+    """「当年分红预估」子节。
+
+    背景:分红公告是**次年**公布的 —— 2025 年年度分配实施公告发布于 2026 年年中,
+    分的是 2025 年的利润。所以分析当年时,当年**年度分配尚未公告**,手上只有
+    中期分配。这里用前一个分红完整的完整年度的分红率作基准,给出预估。
+
+    报告里必须写清三件事:采用了哪一年的分红比例、怎么算的、算出多少股息率。
+    """
+    lines: List[str] = ["### 当年分红预估", ""]
+    target = est.get("target_year")
+    basis = est.get("basis_year")
+    lines += [
+        f"> {target} 年的**年度分配尚未公告**(分红公告在次年发布,分的是当年的利润),"
+        f"下面按 {basis} 年的分红比例预估 {target} 年的分红与股息率。",
+        "",
+        "| 预估项 | 数值 |",
+        "|------|------|",
+        f"| 采用基准年 | {basis} |",
+        f"| 采用的分红比例(%) | {_md_format_value(est.get('basis_payout_ratio_pct'))} |",
+        f"| 当期净利(亿元) | {_md_format_value(est.get('target_net_profit_yi'))} |",
+        f"| 年化系数(倍) | {_md_format_value(est.get('annualization_factor'))} |",
+        f"| 年化净利(亿元) | {_md_format_value(est.get('annualized_net_profit_yi'))} |",
+        f"| 预估分红总额 - 当期口径(亿元) | "
+        f"{_md_format_value(est.get('estimated_dividend_total_yi'))} |",
+        f"| 预估分红总额 - 年化口径(亿元) | "
+        f"{_md_format_value(est.get('estimated_dividend_total_annual_yi'))} |",
+        f"| 预估每股分红 - 当期口径(元) | "
+        f"{_md_format_value(est.get('estimated_dps'))} |",
+        f"| 预估每股分红 - 年化口径(元) | "
+        f"{_md_format_value(est.get('estimated_dps_annual'))} |",
+        f"| 当前股价(元) | {_md_format_value(est.get('current_price'))} |",
+        f"| **预估股息率 - 当期口径(%)** | "
+        f"**{_md_format_value(est.get('estimated_dividend_yield_pct'))}** |",
+        f"| **预估股息率 - 年化口径(%)** | "
+        f"**{_md_format_value(est.get('estimated_dividend_yield_annual_pct'))}** |",
+        "",
+    ]
+    lines += [
+        f"> **预估口径**:分红比例取 {est.get('basis_note', '')};"
+        f"{est.get('annualization_note', '')}。"
+        "股息率本身是年度口径,年化口径才是与历史股息率可比的那个;"
+        "当期口径回答「这段时间能分多少」。"
+        f"{est.get('estimate_note', '')}",
+        "",
+    ]
+    return lines
+
+
 def _dividend_summary_rows(
     result: Dict[str, Any], s: Dict[str, Any],
 ) -> List[Tuple[str, Any]]:
@@ -234,6 +283,10 @@ def _operating_summary_rows(s: Dict[str, Any]) -> List[Tuple[str, Any]]:
 # ──────────────────────────────────────────────────────────────────────────────
 
 _CALIBER_NOTES: List[str] = [
+    "- **年份 vs 公告年**:分红按**利润归属年**归集(「2025 年年度权益分派实施公告」"
+    "发布于 2026 年年中,分的是 2025 年的利润)→ 「年份」列=2025,"
+    "「公告年」列=2026。同理,分析 2026 年时 2026 的**年度分配尚未公告**"
+    "(只有中期分配),这部分用「当年分红预估」单列。",
     "- **分红总额**:优先用 `capital_change_events` 公告披露的 `cash_dividend_total`,"
     "其次用 (每 10 股派息 ÷ 10) × 当年总股本;事件缺失的年份退到现金流量表"
     "「分配股利、利润或偿付利息支付的现金」(含利息,仅作估算)。",
@@ -372,11 +425,18 @@ def build_dividend_report(
         sec_dividend += [
             "> **口径说明**:分红总额优先取公告披露值,事件缺失年份退到现金流量表"
             "(含利息,仅估算);分红率分母为归母净利润,送转股未折算;"
-            "覆盖倍数 < 1 表示当年现金流不够覆盖分红。详见附录 B。",
+            "覆盖倍数 < 1 表示当年现金流不够覆盖分红。"
+            "「公告年」是该年度分红的**公告实施年份** —— 年度分配通常在次年公告"
+            "(如 2025 年度分配公告于 2026 年),它与「年份」列不是同一个年份。详见附录 B。",
             "",
         ]
     else:
         sec_dividend += ["*（逐年分红数据缺失）*", ""]
+
+    # 当年分红预估(年度分配尚未公告时)
+    estimate = (facts.get("dividend_sustainability") or {}).get("estimate")
+    if estimate:
+        sec_dividend += _render_estimate(estimate)
     sec_dividend += ["---", ""]
 
     # ── 二、经营稳定性 ──────────────────────────────────────────────────────

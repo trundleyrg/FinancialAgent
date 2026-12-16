@@ -670,14 +670,199 @@ def test_all_full_years_when_no_partial_period():
     assert rows["2021"]["营收YoY(%)"] == pytest.approx(11.76, abs=0.01)
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# 当年分红预估(年度分配尚未公告时)
+# ──────────────────────────────────────────────────────────────────────────────
+
+PRICE = 48.39
+
+
+def _estimate_inputs():
+    """2020-2025 是 FY,2026 只有 H1 且**只有中期分配**(年度分配未公告)。
+
+    2025:净利 10 亿,分红 10 亿(每 10 股派 15.625 元 × 6.4 亿股)→ 分红率 100%
+    2026:净利 8.60 亿(H1),中期分配 8.6067 亿(每 10 股派 13.448 元)
+    """
+    summary = _summary_with_partial_year()
+    summary["2025"] = {
+        "report_period": "FY",
+        "operating_revenue": 67.0e8, "operating_costs": 33.0e8,
+        "net_profit": 10.0e8, "operating_profit": 11.0e8,
+        "financial_expenses": 0.2e8,
+        "net_cash_from_operations": 13.0e8, "cash_for_fixed_assets": 1.5e8,
+        "net_cash_from_financing": -4.0e8,
+        "cash_for_dividend_and_interest": None,
+        "total_assets": 145.0e8, "total_liabilities": 32.0e8,
+        "total_equity_parent": 95.0e8, "monetary_funds": 45.0e8,
+    }
+    events = _events()
+    events["2025"] = [{"event_type": "cash_dividend", "cash_per_10_shares": 15.625,
+                       "dividend_kind": "annual"}]
+    events["2026"] = [{"event_type": "cash_dividend", "cash_per_10_shares": 13.44,
+                       "dividend_kind": "interim"}]
+    shares = _shares()
+    shares["2025"] = SHARES
+    shares["2026"] = SHARES
+    return summary, events, shares
+
+
+def test_estimate_produced_when_annual_not_announced():
+    """年度分配尚未公告 → 产出预估(当期 + 年化两个口径)。"""
+    summary, events, shares = _estimate_inputs()
+    facts = compute_sustainability(
+        summary, events, shares, _debt(), current_price=PRICE,
+    )
+    est = facts["dividend_sustainability"]["estimate"]
+    assert est is not None, "年度分配未公告时应产出预估"
+    assert est["target_year"] == "2026"
+    assert est["target_period"] == "H1"
+    # 基准年 = 最近一个完整年度(2025)
+    assert est["basis_year"] == "2025"
+    # 2025 分红 10 亿 / 净利 10 亿 = 100%
+    assert est["basis_payout_ratio_pct"] == pytest.approx(100.0, abs=0.01)
+    # H1 → 年化系数 2
+    assert est["annualization_factor"] == pytest.approx(2.0)
+    # 当期净利 8.60 亿 → 年化 17.21 亿
+    assert est["target_net_profit_yi"] == pytest.approx(8.60, abs=0.01)
+    assert est["annualized_net_profit_yi"] == pytest.approx(17.21, abs=0.02)
+    # 预估分红:当期 8.60 亿 / 年化 17.21 亿
+    assert est["estimated_dividend_total_yi"] == pytest.approx(8.60, abs=0.01)
+    assert est["estimated_dividend_total_annual_yi"] == pytest.approx(
+        17.21, abs=0.02,
+    )
+    # 每股:8.60 亿 / 6.4 亿股 = 1.3438;年化 2.6875
+    assert est["estimated_dps"] == pytest.approx(1.3438, abs=0.001)
+    assert est["estimated_dps_annual"] == pytest.approx(2.6875, abs=0.001)
+    # 股息率:1.3438 / 48.39 = 2.78%;2.6875 / 48.39 = 5.55%
+    assert est["estimated_dividend_yield_pct"] == pytest.approx(2.78, abs=0.02)
+    assert est["estimated_dividend_yield_annual_pct"] == pytest.approx(
+        5.55, abs=0.02,
+    )
+
+
+def test_estimate_skipped_when_annual_already_announced():
+    """当年已有 annual 分配事件(实际数已到手)→ 不做预估。"""
+    summary, events, shares = _estimate_inputs()
+    events["2026"].append({
+        "event_type": "cash_dividend", "cash_per_10_shares": 10.0,
+        "dividend_kind": "annual",
+    })
+    facts = compute_sustainability(
+        summary, events, shares, _debt(), current_price=PRICE,
+    )
+    assert facts["dividend_sustainability"]["estimate"] is None
+
+
+def test_estimate_zero_when_basis_year_has_no_dividend():
+    """基准年没有分红 → 分红比例 0 → 预估为 0(而不是 None)。"""
+    summary, events, shares = _estimate_inputs()
+    # 2025 不分红(且现金流兜底也清掉,避免走 cash_flow 估算)
+    events.pop("2025")
+    summary["2025"]["cash_for_dividend_and_interest"] = None
+    facts = compute_sustainability(
+        summary, events, shares, _debt(), current_price=PRICE,
+    )
+    est = facts["dividend_sustainability"]["estimate"]
+    assert est is not None
+    assert est["basis_payout_ratio_pct"] == 0.0
+    assert est["estimated_dividend_total_yi"] == 0.0
+    assert est["estimated_dividend_total_annual_yi"] == 0.0
+    assert est["estimated_dps"] == 0.0
+    assert est["estimated_dividend_yield_pct"] == 0.0
+    assert est["estimated_dividend_yield_annual_pct"] == 0.0
+
+
+def test_estimate_skipped_without_price():
+    """没有股价 → 算不出股息率 → 不产出预估。"""
+    summary, events, shares = _estimate_inputs()
+    facts = compute_sustainability(
+        summary, events, shares, _debt(), current_price=None,
+    )
+    assert facts["dividend_sustainability"]["estimate"] is None
+
+
+def test_estimate_full_year_no_annualization():
+    """完整年度(FY)缺 annual 事件 → 年化系数 1,两个口径一致。"""
+    summary, events, shares = _estimate_inputs()
+    summary.pop("2026")        # 窗口最新年改成 2025(FY)
+    events.pop("2026")
+    events.pop("2025")        # 2025 的年度分配尚未公告 → 触发预估
+    facts = compute_sustainability(
+        summary, events, shares, _debt(), current_price=PRICE,
+    )
+    est = facts["dividend_sustainability"]["estimate"]
+    assert est is not None
+    assert est["target_year"] == "2025"
+    assert est["target_period"] == "FY"
+    assert est["annualization_factor"] == pytest.approx(1.0)
+    assert est["estimated_dividend_total_yi"] == pytest.approx(
+        est["estimated_dividend_total_annual_yi"],
+    )
+    assert est["estimated_dividend_yield_pct"] == pytest.approx(
+        est["estimated_dividend_yield_annual_pct"],
+    )
+
+
+def test_estimate_skipped_when_no_basis_year():
+    """窗口里只有一年 → 没有前一年可参考 → 不产出预估。"""
+    summary = {"2026": _summary_with_partial_year()["2026"]}
+    facts = compute_sustainability(
+        summary, {}, {"2026": SHARES}, {}, current_price=PRICE,
+    )
+    assert facts["dividend_sustainability"]["estimate"] is None
+
+
+def test_announcement_year_column_shows_next_year_for_annual():
+    """年度分配在**次年**公告 → 「公告年」列应比「年份」列大 1。
+
+    实测 000423:2025 年度分配公告于 2026-05-18(分的是 2025 年的利润)。
+    """
+    events = _events()
+    events["2024"] = [
+        {"event_type": "cash_dividend", "cash_per_10_shares": 12.729896,
+         "dividend_kind": "annual", "event_date": "2025-05-26"},
+    ]
+    facts = compute_sustainability(_summary(), events, _shares(), _debt())
+    rows = {r["年份"]: r for r in facts["dividend_sustainability"]["by_year"]}
+    assert rows["2024"]["公告年"] == "2025"
+    assert rows["2024"]["年份"] == "2024"
+
+
+def test_announcement_year_prefers_annual_over_interim():
+    """同年有中期+年度两笔时,「公告年」取年度分配那笔的公告年。"""
+    events = _events()
+    events["2024"] = [
+        {"event_type": "cash_dividend", "cash_per_10_shares": 11.46693,
+         "dividend_kind": "interim", "event_date": "2024-09-03"},
+        {"event_type": "cash_dividend", "cash_per_10_shares": 12.729896,
+         "dividend_kind": "annual", "event_date": "2025-05-26"},
+    ]
+    facts = compute_sustainability(_summary(), events, _shares(), _debt())
+    rows = {r["年份"]: r for r in facts["dividend_sustainability"]["by_year"]}
+    assert rows["2024"]["公告年"] == "2025"
+
+
+def test_announcement_year_none_for_legacy_placeholder_date():
+    """老数据的 event_date 是 1900-01-01 占位 → 「公告年」为 None,不臆测。"""
+    events = _events()
+    events["2024"] = [
+        {"event_type": "cash_dividend", "cash_per_10_shares": 12.729896,
+         "dividend_kind": "annual", "event_date": "1900-01-01"},
+    ]
+    facts = compute_sustainability(_summary(), events, _shares(), _debt())
+    rows = {r["年份"]: r for r in facts["dividend_sustainability"]["by_year"]}
+    assert rows["2024"]["公告年"] is None
+
+
 def test_compute_sustainability_shape():
     facts = compute_sustainability(_summary(), _events(), _shares(), _debt())
     assert facts["window"]["years"] == ["2020", "2021", "2022", "2023", "2024"]
     assert facts["window"]["year_count"] == 5
     assert set(facts) == {"window", "dividend_sustainability", "operating_stability"}
     for theme in ("dividend_sustainability", "operating_stability"):
-        assert set(facts[theme]) == {"summary", "by_year"}
+        assert set(facts[theme]) <= {"summary", "by_year", "estimate"}
         assert len(facts[theme]["by_year"]) == 5
+    assert facts["dividend_sustainability"]["estimate"] is None
 
 
 def test_by_year_columns_are_stable():
@@ -685,7 +870,7 @@ def test_by_year_columns_are_stable():
     facts = compute_sustainability(_summary(), _events(), _shares(), _debt())
     div_cols = list(facts["dividend_sustainability"]["by_year"][0].keys())
     assert div_cols == [
-        "年份", "报告期", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
+        "年份", "报告期", "公告年", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
         "经营现金流覆盖(倍)", "自由现金流覆盖(倍)", "货币资金/分红(倍)",
         "筹资净额/分红(倍)", "拆股情况",
     ]
