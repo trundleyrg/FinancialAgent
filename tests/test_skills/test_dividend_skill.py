@@ -82,6 +82,13 @@ def test_llm_output_truncated_detects_half_sentence():
         "weaknesses": [{"point": "利润连降。", "evidence": "净利 YoY -22%。"}],
         "watch_items": ["关注分红方案"],
     })
+    # 依据串以「数值 + 括号注记」结尾(LLM 常见写法)→ 不能误判成截断
+    assert not _llm_output_truncated({
+        "strengths": [{"point": "每股分红逐年上升。",
+                       "evidence": "每股分红 0.5、0.6、0.8、0.9；CAGR 23.36%（2020—2024年）"}],
+        "weaknesses": [],
+        "watch_items": [],
+    })
 
 
 def test_llm_output_truncated_detects_all_empty():

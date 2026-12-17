@@ -84,8 +84,10 @@ _RATING_KEYS = (
     "financial_health_score", "health_score", "score",
 )
 
-# 句末标点 —— 用来判断 LLM 的输出是不是被截断
-_SENTENCE_END = "。！？!?;；.」\")"
+# 句末标点 —— 用来判断 LLM 的输出是不是被截断。
+# 要含全角右括号:LLM 的依据串常以「…23.36%（2020—2024年）」这种形式结尾
+# (数值 + 括号注记),漏了全角「）」会把完整句误判成截断 → 无谓重试。
+_SENTENCE_END = "。！？!?;；.」』\")）】》"
 
 
 def _looks_truncated(text: str) -> bool:
