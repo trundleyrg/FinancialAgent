@@ -267,6 +267,7 @@ def get_all_financial_data(
 def get_multi_year_financial_data(
     company_name: Optional[str], start_year: int, end_year: int, period: str = "FY",
     stock_code: Optional[str] = None,
+    fixed_period: bool = False,
 ) -> Dict[str, Any]:
     """获取多年财务数据（旧形状：{year_str: {3 张合并表}}）。
 
@@ -275,13 +276,16 @@ def get_multi_year_financial_data(
     Args:
         company_name: 公司名（可变字段,仅在无 stock_code 时用于寻址）。
         start_year / end_year: 年份窗口。
-        period: 报告期间。
+        period: 报告期间;``fixed_period=True`` 时作为**强制期间**使用。
         stock_code: 6 位股票代码。**建议总是传** —— 见 ``get_all_financial_data``。
+        fixed_period: True → 每年都取 ``period`` 指定的期间(取不到就跳过该年),
+            用来取「同报告期」序列做同比(2026 H1 vs 2025 H1);
+            False(默认)→ 每年各取该年**最佳可用期间**。
     """
     stmts, _ = _get_repos()
     name, code = _resolve_lookup_name(company_name, stock_code)
 
-    # 每年各取该年**最佳可用期间**(FY > H1 > Q3 > Q1)。
+    # 每年各取该年**最佳可用期间**(FY > Q3 > H1 > Q1)。
     #
     # 为什么不用单一 period 查整段:年中做分析时当年年报还没出
     # (如 2026-12 时 2026 只有 H1),若整段都用 period='H1',
@@ -292,12 +296,16 @@ def get_multi_year_financial_data(
         available = _list_available_periods(code, name, y)
         if not available:
             continue
-        # 优先 FY(年报口径最完整),其次按**三表口径**覆盖时间从长到短:
-        # Q3(1-9月累计,9个月) > H1(1-6月,6个月) > Q1(1-3月,3个月)
-        chosen = next(
-            (p for p in ("FY", "Q3", "H1", "Q1") if p in available),
-            None,
-        )
+        if fixed_period:
+            # 固定期间:只取指定期间,取不到就跳过该年
+            chosen = period if period in available else None
+        else:
+            # 优先 FY(年报口径最完整),其次按**三表口径**覆盖时间从长到短:
+            # Q3(1-9月累计,9个月) > H1(1-6月,6个月) > Q1(1-3月,3个月)
+            chosen = next(
+                (p for p in ("FY", "Q3", "H1", "Q1") if p in available),
+                None,
+            )
         if chosen is None:
             continue
         ykey = _key(company_name=name, stock_code=code, year=y, period=chosen)

@@ -166,34 +166,72 @@ def _fmt_year_period(summary_in: Dict[str, Dict[str, Any]], year: str) -> str:
 def _yoy(
     series: Dict[str, Optional[float]],
     years: List[str],
-    comparable: Optional[set] = None,
+    period_by_year: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Optional[float]]:
-    """逐年同比(%)。首年 / 上年缺失 / 上年 <= 0 → None。
+    """逐年同比(%)。
 
-    只与**相邻上一年**比,不做跨缺口回溯 —— 窗口中间断档时,断档后第一年的
-    同比为 None,避免拿两年前的数据当"上年"。
+    口径:**与上一年**相同报告期**比较**(FY vs FY、H1 vs H1、Q3 vs Q3)。
+
+    为什么强调「相同报告期」:三表里 H1 = 1-6 月累计、FY = 1-12 月累计,
+    两者直接比会得出假暴跌(实测 000423 2026 H1 营收 31.55 亿 vs 2025 FY
+    67.00 亿 → 假的 -52.91%)。而**同报告期**是可比的:2026 H1 vs 2025 H1
+    (实测 000933:2026 H1 营收 247.91 亿 vs 2025 H1 204.28 亿 → +21.3%)。
+
+    上一年缺该报告期的数据 → 不计算(口径不可比,宁可不给)。
+    窗口中间断档 → 也不计算(不拿两年前的数据当「上年」)。
 
     Args:
-        comparable: 允许参与同比的年份集合(通常是「完整年度」集合)。
-            集合外的年份一律返回 None —— 半年数与整年数不可比。
-            None 表示不做限制(全部可比)。
+        period_by_year: {年: 报告期};给了就按「同报告期」判定可比性。
+            None 表示不做报告期限制(仅按相邻年比较)。
     """
     out: Dict[str, Optional[float]] = {}
     for i, y in enumerate(years):
         cur = _num(series.get(y))
-        if i == 0:
+        if cur is None or i == 0:
             out[y] = None
             continue
         prev_year = years[i - 1]
-        if comparable is not None and (y not in comparable or prev_year not in comparable):
+        # 必须是**日历上相邻的上一年**(窗口中间断档时不跨缺口回溯)
+        try:
+            if int(prev_year) != int(y) - 1:
+                out[y] = None
+                continue
+        except ValueError:
             out[y] = None
             continue
+        if period_by_year is not None:
+            if period_by_year.get(prev_year) != period_by_year.get(y):
+                out[y] = None
+                continue
         prev = _num(series.get(prev_year))
-        if cur is None or prev is None or prev <= 0:
+        if prev is None or prev <= 0:
             out[y] = None
             continue
         out[y] = (cur - prev) / prev * 100.0
     return out
+
+
+def _apply_same_period_yoy(
+    yoy: Dict[str, Optional[float]],
+    value_series: Dict[str, Optional[float]],
+    same_period_prev: Dict[str, Any],
+    target_year: str,
+    field: str,
+) -> None:
+    """用「上一年同报告期」的数,重算分析年的同比(原地改 ``yoy``)。
+
+    Args:
+        yoy: {年: 同比%},被就地修改。
+        value_series: {年: 指标值},用于取分析年的当期值。
+        same_period_prev: {"year": "2025", "operating_revenue": ..., "net_profit": ...}
+        target_year: 分析年(窗口内最后一年)。
+        field: 基期在 ``same_period_prev`` 里的 key("operating_revenue" / "net_profit")。
+    """
+    base = same_period_prev.get(field)
+    cur = value_series.get(target_year)
+    if base is None or cur is None or base <= 0:
+        return
+    yoy[target_year] = (cur - base) / base * 100.0
 
 
 def _cagr(
@@ -303,6 +341,7 @@ def _estimate_current_dividend(
     shares: Dict[str, Optional[float]],
     current_price: Optional[float],
     fy_set: set,
+    dps: Optional[Dict[str, Optional[float]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """预估**当年**的分红与股息率(年度分配尚未公告时)。
 
@@ -369,10 +408,22 @@ def _estimate_current_dividend(
         return amount / share_count if share_count else None
 
     def _yield(amount: float) -> Optional[float]:
-        dps = _dps(amount)
-        if dps is None or current_price <= 0:
+        d = _dps(amount)
+        if d is None or current_price <= 0:
             return None
-        return dps / current_price * 100.0
+        return d / current_price * 100.0
+
+    # 基准年**实际**每股分红与对应股息率 —— 预估的参照系。
+    #
+    # 为什么要有:年化口径靠「假设各期间净利均匀分布」推全年,周期上行股上
+    # 会显著高估(实测 000933 2026:H1 净利 47.81 亿已超 2025 全年 40.05 亿,
+    # ×2 年化出 9.00% 股息率,而 2025 实际只有 3.77%)。把基准年的实际数
+    # 并列给出,读者能立刻判断预估偏不偏。
+    basis_dps = (dps or {}).get(basis)
+    basis_actual_yield = (
+        basis_dps / current_price * 100.0
+        if basis_dps and current_price > 0 else None
+    )
 
     return {
         "target_year": target,
@@ -383,6 +434,8 @@ def _estimate_current_dividend(
             f"{basis} 年分红率 {_r(basis_ratio_pct, 2)}%"
             f"(该年分红总额 ÷ 归母净利润)"
         ),
+        "basis_actual_dps": _r(basis_dps, 4),
+        "basis_actual_yield_pct": _r(basis_actual_yield),
         "annualization_factor": round(annual_factor, 4),
         "annualization_note": (
             f"{period} 覆盖 {months} 个月,年化系数 12/{months} = "
@@ -439,12 +492,12 @@ def compute_dividend_sustainability(
     events = {str(k): (v or []) for k, v in (events_by_year or {}).items()}
     shares = {str(k): _num(v) for k, v in (shares_by_year or {}).items()}
     debt = {str(k): (v or {}) for k, v in (debt_by_year or {}).items()}
-    # 完整年度(FY)的年份集合 —— 跨年比较类指标只在这些年份之间算。
-    # 年中分析时窗口最后一年常是 H1/Q3(不完整期间),拿它跟整年数比会
-    # 得出假暴跌(实测 000423 2026 H1 营收 31.55 亿 vs 2025 FY 67.00 亿
-    # → 假的 -52.91% 同比)。
+    # 完整年度(FY)的年份集合 —— CAGR / 每股分红下调等**跨年比较**类指标
+    # 只在完整年度之间算(拿半年数当末值会得出假增长率)。
     fy_years = _full_years(summary_in, years)
     fy_set = set(fy_years)
+    # 每年实际用的报告期 —— 同比按「相同报告期」比较(2026 H1 vs 2025 H1)
+    period_by_year = {y: _period_of(summary_in, y) for y in years}
 
     # ── 逐年:分红总额 / 每股分红 / 拆股 / 中期分配 ──────────────────────────
     dividend_total: Dict[str, Optional[float]] = {}   # 元
@@ -630,7 +683,7 @@ def compute_dividend_sustainability(
             (cur - prev) / YI if cur is not None and prev is not None else None
         )
 
-    share_change = _yoy(shares, years, fy_set)
+    share_change = _yoy(shares, years, period_by_year)
 
     by_year = [
         {
@@ -688,7 +741,7 @@ def compute_dividend_sustainability(
     # ── 当年分红预估(年度分配尚未公告时) ────────────────────────────────────
     estimate = _estimate_current_dividend(
         years, summary_in, events, payout, net_profit, shares,
-        current_price, fy_set,
+        current_price, fy_set, dps=dps,
     )
 
     return {"summary": summary, "by_year": by_year, "estimate": estimate}
@@ -702,6 +755,7 @@ def compute_dividend_sustainability(
 def compute_operating_stability(
     multi_year_summary: Dict[str, Dict[str, Any]],
     debt_by_year: Optional[Dict[str, Dict[str, Any]]] = None,
+    same_period_prev: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """算「经营稳不稳定」的四组指标:盈利 / 现金流质量 / 偿债(含季度在 skill 侧)。
 
@@ -724,12 +778,12 @@ def compute_operating_stability(
     summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
     years = _years(summary_in)
     debt = {str(k): (v or {}) for k, v in (debt_by_year or {}).items()}
-    # 完整年度(FY)的年份集合 —— 跨年比较类指标只在这些年份之间算。
-    # 年中分析时窗口最后一年常是 H1/Q3(不完整期间),拿它跟整年数比会
-    # 得出假暴跌(实测 000423 2026 H1 营收 31.55 亿 vs 2025 FY 67.00 亿
-    # → 假的 -52.91% 同比)。
+    # 完整年度(FY)的年份集合 —— CAGR / 每股分红下调等**跨年比较**类指标
+    # 只在完整年度之间算(拿半年数当末值会得出假增长率)。
     fy_years = _full_years(summary_in, years)
     fy_set = set(fy_years)
+    # 每年实际用的报告期 —— 同比按「相同报告期」比较(2026 H1 vs 2025 H1)
+    period_by_year = {y: _period_of(summary_in, y) for y in years}
 
     def _pick(key: str) -> Dict[str, Optional[float]]:
         return {y: _num(summary_in[y].get(key)) for y in years}
@@ -772,8 +826,21 @@ def compute_operating_stability(
         for y in years
     }
 
-    revenue_yoy = _yoy(revenue, years, fy_set)
-    net_profit_yoy = _yoy(net_profit, years, fy_set)
+    revenue_yoy = _yoy(revenue, years, period_by_year)
+    net_profit_yoy = _yoy(net_profit, years, period_by_year)
+
+    # 分析年(不完整期间)的同比:改用**上一年同报告期**的数作基准。
+    #
+    # 多年序列是「每年各取最佳期间」(2025 取 FY、2026 取 H1),上一年同报告期
+    # 的数据不在序列里 → 同比算不出。但同报告期可比(H1 vs H1),
+    # FY vs H1 不可比(那是上轮修掉的假暴跌)。
+    if same_period_prev and years:
+        _apply_same_period_yoy(
+            revenue_yoy, revenue, same_period_prev, years[-1], "operating_revenue",
+        )
+        _apply_same_period_yoy(
+            net_profit_yoy, net_profit, same_period_prev, years[-1], "net_profit",
+        )
 
     # ── 现金流质量 ──────────────────────────────────────────────────────────
     fcf: Dict[str, Optional[float]] = {}
@@ -914,6 +981,7 @@ def compute_sustainability(
     shares_by_year: Optional[Dict[str, float]] = None,
     debt_by_year: Optional[Dict[str, Dict[str, Any]]] = None,
     current_price: Optional[float] = None,
+    same_period_prev: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """两个主题一起算,返回 ``{window, dividend_sustainability, operating_stability}``。
 
@@ -924,6 +992,9 @@ def compute_sustainability(
     Args:
         current_price: 当前股价(元/股),用于算「当年分红预估」的股息率。
             不给则不产出预估。
+        same_period_prev: 「上一年**同报告期**」的数据
+            ({"year": "2025", "period": "H1", "operating_revenue": ..., "net_profit": ...}),
+            用于给分析年(不完整期间)算**同报告期同比**。
     """
     summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
     years = _years(summary_in)
@@ -946,5 +1017,6 @@ def compute_sustainability(
         ),
         "operating_stability": compute_operating_stability(
             multi_year_summary, debt_by_year,
+            same_period_prev=same_period_prev,
         ),
     }

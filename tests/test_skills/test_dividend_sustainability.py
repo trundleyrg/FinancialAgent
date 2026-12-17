@@ -873,6 +873,54 @@ def test_announcement_year_none_for_legacy_placeholder_date():
     assert rows["2024"]["公告年"] is None
 
 
+def test_same_period_yoy_computed_for_partial_year():
+    """不完整期间的分析年:用**上一年同报告期**算同比。
+
+    实测 000933:2026 H1 营收 247.91 亿 vs 2025 H1 204.28 亿 → +21.35%。
+    多年序列里 2025 取的是 FY,2025 的 H1 数据不在序列里 → 必须额外提供
+    同报告期基准,否则同比算不出来。
+    """
+    summary = _summary_with_partial_year()
+    summary["2026"]["operating_revenue"] = 24.79e8
+    summary["2026"]["net_profit"] = 4.78e8
+    facts = compute_sustainability(
+        summary, _events(), _shares(), _debt(),
+        same_period_prev={
+            "year": "2025", "period": "H1",
+            "operating_revenue": 20.43e8,
+            "net_profit": 1.90e8,
+        },
+    )
+    rows = {r["年份"]: r for r in facts["operating_stability"]["by_year"]}
+    # 24.79 / 20.43 - 1 = 21.34%
+    assert rows["2026"]["营收YoY(%)"] == pytest.approx(21.34, abs=0.02)
+    # 4.78 / 1.90 - 1 = 151.58%
+    assert rows["2026"]["净利YoY(%)"] == pytest.approx(151.58, abs=0.05)
+
+
+def test_same_period_yoy_absent_without_baseline():
+    """没提供同报告期基准 → 不完整期间的分析年同比为 None(不给假数)。"""
+    summary = _summary_with_partial_year()
+    facts = compute_sustainability(summary, _events(), _shares(), _debt())
+    rows = {r["年份"]: r for r in facts["operating_stability"]["by_year"]}
+    assert rows["2026"]["营收YoY(%)"] is None
+    assert rows["2026"]["净利YoY(%)"] is None
+
+
+def test_yoy_requires_same_period():
+    """序列里相邻两年报告期不同 → 不算同比(口径不可比)。
+
+    防御:若某年取到 H1、相邻年取到 FY,两者直接比会得出假暴跌。
+    """
+    summary = _summary()
+    summary["2021"]["report_period"] = "H1"   # 2021 只有 H1,2020/2022 是 FY
+    facts = compute_sustainability(summary, _events(), _shares(), _debt())
+    rows = {r["年份"]: r for r in facts["operating_stability"]["by_year"]}
+    assert rows["2021"]["营收YoY(%)"] is None
+    assert rows["2022"]["营收YoY(%)"] is None, "2022 vs 2021(H1) 口径不同 → 不算"
+    assert rows["2023"]["营收YoY(%)"] is not None, "2023 vs 2022(FY) 同口径 → 照常算"
+
+
 def test_compute_sustainability_shape():
     facts = compute_sustainability(_summary(), _events(), _shares(), _debt())
     assert facts["window"]["years"] == ["2020", "2021", "2022", "2023", "2024"]

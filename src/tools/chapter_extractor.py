@@ -97,16 +97,15 @@ class PDFChapterExtractor:
         page = self.doc[0]  # 第一页
         text = page.get_text()
         lines = text.split('\n')
-        
+
         company_name = ""
         company_short_name = ""
         company_code = ""
-        year = 0
-        
+
         # 查找公司名称
         for line in lines:
             line = line.strip()
-            
+
             # 查找公司名称，通常包含"股份有限公司"或"有限公司"
             if "股份有限公司" in line or "有限公司" in line:
                 company_name = line.strip()
@@ -117,7 +116,7 @@ class PDFChapterExtractor:
             elif "公司" in line and ("有限" in line or "股份" in line):
                 company_name = line.strip()
                 break
-        
+
         # 查找公司简称
         for line in lines:
             line = line.strip()
@@ -126,7 +125,7 @@ class PDFChapterExtractor:
             if match:
                 company_short_name = match.group(1).strip()
                 break
-        
+
         # 查找公司代码，通常在文档中以"证券代码"、"股票代码"等形式出现
         for line_idx, line in enumerate(lines):
             line_stripped = line.strip()
@@ -150,7 +149,17 @@ class PDFChapterExtractor:
                         break
                 if company_code:
                     break
-        
+
+        # 首页是**纯封面**时拿不到代码与简称(公司名 + 报告标题而已),
+        # 两者都在后面的「公司简介」章节里 —— 实测神火股份(000933)在第 7 页:
+        # 「股票简称 神火股份 股票代码 000933」;东阿阿胶/羚锐的年报首页带代码,
+        # 所以这条路径以前没被触发过。
+        # 首页没抽到 → 往后扫几页(公司简介通常在目录之后)。
+        if not company_code or not company_short_name:
+            short_name, code = self._scan_company_info_pages()
+            company_code = company_code or code
+            company_short_name = company_short_name or short_name
+
         # 从报告标题行解析年份与报告期间（覆盖年报/半年报/一季报/三季报）
         year, report_period = parse_report_period(text)
 
@@ -180,6 +189,59 @@ class PDFChapterExtractor:
         return company_name, company_short_name, company_code, year, report_period
 
     
+    def _scan_company_info_pages(self, max_pages: int = 10) -> tuple:
+        """往后翻几页找「股票简称 / 股票代码」。
+
+        有些年报首页是**纯封面**(只有公司名 + 报告标题),代码在后面的
+        「公司简介」章节里 —— 实测神火股份(000933)在第 7 页:
+        「股票简称 神火股份 股票代码 000933」。
+
+        Returns:
+            (company_short_name, company_code),都没找到时是 ("", "")。
+        """
+        short_name = ""
+        company_code = ""
+        for page_idx in range(1, min(max_pages, len(self.doc))):
+            try:
+                page_text = self.doc[page_idx].get_text()
+            except Exception:
+                continue
+            lines = [ln.strip() for ln in page_text.split("\n")]
+            for idx, line in enumerate(lines):
+                if not line:
+                    continue
+                if not company_code:
+                    m = re.search(
+                        r'(?:证券代码|股票代码)[:：\s]*([0-9]{6})', line
+                    )
+                    if m:
+                        company_code = m.group(1)
+                    elif re.fullmatch(r'(?:证券代码|股票代码)[:：]?', line):
+                        # 标签与值被 PyMuPDF 拆成两行(实测神火股份第 7 页:
+                        # 「股票代码」/「000933」)→ 取下一行
+                        nxt = lines[idx + 1] if idx + 1 < len(lines) else ""
+                        m2 = re.search(r'([0-9]{6})', nxt)
+                        if m2:
+                            company_code = m2.group(1)
+                if not short_name:
+                    m = re.search(
+                        r'(?:股票简称|公司简称)[:：\s]*([^\s0-9]{2,10})', line
+                    )
+                    if m:
+                        short_name = m.group(1).strip()
+                    elif re.fullmatch(r'(?:股票简称|公司简称)[:：]?', line):
+                        nxt = lines[idx + 1] if idx + 1 < len(lines) else ""
+                        if nxt and not re.search(r'[0-9]', nxt):
+                            short_name = nxt.strip()
+            if company_code and short_name:
+                break
+        if company_code or short_name:
+            chapter_logger.info(
+                "get_company_info: 在第 2-%d 页找到公司信息 简称=%r 代码=%r",
+                max_pages, short_name, company_code,
+            )
+        return short_name, company_code
+
     def find_section_range(self, section_title: str, section_level: int=None) -> Tuple[int, int]:
         """
         定位章节页码范围, 支持不指定section_level的模糊匹配。

@@ -357,6 +357,51 @@ def run(
             except Exception as exc:
                 logger.warning("多年分红事件/总股本查询失败: %s", exc)
 
+        # 1d. 分析年是**不完整期间**时(年中分析),额外取「上一年同报告期」的数据,
+        # 用来算同报告期同比(2026 H1 vs 2025 H1)。
+        #
+        # 为什么需要:多年序列是「每年各取最佳期间」(2025 取 FY、2026 取 H1),
+        # 上一年同报告期的数据不在序列里 → 同比算不出来。但**同报告期是可比的**
+        # (H1 vs H1),而 FY vs H1 不可比(那是上轮修掉的假暴跌)。
+        same_period_prev: Dict[str, Any] = {}
+        analysis_period = (report_period or "FY").upper()
+        if stock_code and report_year and analysis_period != "FY":
+            try:
+                prev_raw = get_multi_year_financial_data(
+                    company_name=company_name,
+                    start_year=report_year - 1,
+                    end_year=report_year - 1,
+                    period=analysis_period,
+                    stock_code=stock_code,
+                    fixed_period=True,
+                )
+                prev_row = prev_raw.get(str(report_year - 1)) or {}
+                prev_inc = prev_row.get("consolidated_income_statement") or {}
+                prev_cf = prev_row.get("consolidated_cash_flow_statement") or {}
+                if prev_inc:
+                    same_period_prev = {
+                        "year": str(report_year - 1),
+                        "period": analysis_period,
+                        "operating_revenue": prev_inc.get("operating_revenue"),
+                        "net_profit": (
+                            prev_inc.get("net_profit_attributable_to_parent")
+                            or prev_inc.get("net_profit")
+                            or prev_inc.get("total_profit")
+                        ),
+                        "net_cash_from_operations": (
+                            prev_cf.get("net_cash_from_operations")
+                            or prev_cf.get("operating_cash_flow")
+                        ),
+                        "cash_for_fixed_assets": prev_cf.get("cash_for_fixed_assets"),
+                    }
+                    logger.info(
+                        "同报告期同比基准: %s 年 %s(营收 %s)",
+                        same_period_prev["year"], analysis_period,
+                        same_period_prev.get("operating_revenue"),
+                    )
+            except Exception as exc:
+                logger.warning("同报告期同比基准数据查询失败: %s", exc)
+
         # 2. 计算分析指标
         profitability = calculate_profitability(income_statement, balance_sheet)
         liquidity = calculate_liquidity(balance_sheet)
@@ -448,12 +493,13 @@ def run(
         if latest_interest_debt is not None:
             dividend_info["interest_bearing_debt"] = latest_interest_debt
 
-        # 1d. 算「分红持续性 + 经营稳定性」事实指标。
+        # 1e. 算「分红持续性 + 经营稳定性」事实指标。
         # 放在取到股价之后 —— 「当年分红预估」要用 current_price 算股息率。
         try:
             facts = compute_sustainability(
                 multi_year_summary, events_by_year, shares_by_year, debt_by_year,
                 current_price=current_price,
+                same_period_prev=same_period_prev or None,
             )
         except Exception as exc:
             logger.warning("持续性/稳定性指标计算失败: %s", exc)

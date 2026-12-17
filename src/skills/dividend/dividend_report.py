@@ -185,6 +185,10 @@ def _render_estimate(est: Dict[str, Any]) -> List[str]:
         f"**{_md_format_value(est.get('estimated_dividend_yield_pct'))}** |",
         f"| **预估股息率 - 年化口径(%)** | "
         f"**{_md_format_value(est.get('estimated_dividend_yield_annual_pct'))}** |",
+        f"| 参考:{basis} 年实际每股分红(元) | "
+        f"{_md_format_value(est.get('basis_actual_dps'))} |",
+        f"| 参考:{basis} 年实际股息率(%) | "
+        f"{_md_format_value(est.get('basis_actual_yield_pct'))} |",
         "",
     ]
     lines += [
@@ -192,6 +196,8 @@ def _render_estimate(est: Dict[str, Any]) -> List[str]:
         f"{est.get('annualization_note', '')}。"
         "股息率本身是年度口径,年化口径才是与历史股息率可比的那个;"
         "当期口径回答「这段时间能分多少」。"
+        "年化靠「各期间净利均匀分布」假设,周期上行股上会偏高 —— "
+        "表末给出基准年的**实际**每股分红与股息率作参照。"
         f"{est.get('estimate_note', '')}",
         "",
     ]
@@ -315,8 +321,10 @@ _CALIBER_NOTES: List[str] = [
     "- **货币资金/有息负债(倍)**:有息负债为 0 时不计(不是 0 倍)。",
     "- **利息保障倍数(倍)** = (营业利润 + 财务费用) ÷ 财务费用"
     "(财务费用 ≤ 0、即净利息收入时不计)。",
-    "- **波动** = 总体标准差;**同比**只与相邻上一年比(窗口断档后的第一年不计);"
-    "**CAGR** 的年数按年份差算,首尾任一 ≤ 0 时不计。",
+    "- **波动** = 总体标准差;**同比**与**上一年相同报告期**比较"
+    "(H1 vs H1、Q3 vs Q3、FY vs FY)—— 三表里 H1 是 1-6 月累计、FY 是 1-12 月"
+    "累计,两者直接比会得出假暴跌;上一年缺该报告期数据则不计算。"
+    "**CAGR** 只在完整年度(FY)之间算,首尾任一 ≤ 0 时不计。",
     "- **报告期口径**:逐年表的「报告期」列标明该年数据是全年(FY)还是"
     "累计窗口(H1 / Q3 / Q1)。年中分析时窗口最后一年通常是不完整期间 —— "
     "它不参与 YoY / CAGR / 负增长 / 每股分红下调等**跨年比较**指标"

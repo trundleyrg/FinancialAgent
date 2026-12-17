@@ -279,6 +279,43 @@ def test_report_estimate_section_shows_basis_and_yields():
     assert "以上均为预估" in md
 
 
+def test_report_estimate_shows_basis_actual_reference():
+    """预估表要给出基准年的**实际**每股分红与股息率作参照系。
+
+    年化口径靠「各期间净利均匀分布」假设,周期上行股上会偏高
+    (实测 000933:年化出 9.00%,而 2025 实际只有 3.77%)。
+    """
+    facts = _facts()
+    facts["dividend_sustainability"]["estimate"] = {
+        "target_year": "2026",
+        "target_period": "H1",
+        "basis_year": "2025",
+        "basis_payout_ratio_pct": 44.93,
+        "basis_note": "2025 年分红率 44.93%(该年分红总额 ÷ 归母净利润)",
+        "basis_actual_dps": 0.80,
+        "basis_actual_yield_pct": 3.77,
+        "annualization_factor": 2.0,
+        "annualization_note": "H1 覆盖 6 个月,年化系数 12/6 = 2.00(假设各期间净利均匀分布)",
+        "estimate_note": "以上均为预估,实际分红以公司公告为准。",
+        "target_net_profit_yi": 47.81,
+        "annualized_net_profit_yi": 95.63,
+        "estimated_dividend_total_yi": 21.48,
+        "estimated_dividend_total_annual_yi": 42.96,
+        "estimated_dps": 0.96,
+        "estimated_dps_annual": 1.91,
+        "estimated_dividend_yield_pct": 4.50,
+        "estimated_dividend_yield_annual_pct": 9.00,
+        "current_price": 21.23,
+    }
+    md = build_dividend_report(
+        _RESULT, facts=facts, company_name="X", stock_code="000001",
+        report_year=2026, report_period="H1",
+    )
+    assert "| 参考:2025 年实际每股分红(元) | 0.80 |" in md
+    assert "| 参考:2025 年实际股息率(%) | 3.77 |" in md
+    assert "周期上行股上会偏高" in md
+
+
 def test_report_no_estimate_section_when_estimate_absent():
     """没有预估(年度分配已公告)→ 不渲染该 section。"""
     md = _build()
