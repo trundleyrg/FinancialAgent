@@ -62,6 +62,37 @@ def test_run_with_full_state_returns_analysis(stub_llm):
         assert isinstance(delta["dividend_analysis"], dict)
 
 
+def test_llm_output_truncated_detects_half_sentence():
+    """LLM 输出被截断(半句结尾)→ 应识别出来,触发重试。
+
+    实测 MiniMax 偶尔返回被 max_tokens 截断的 JSON:字符串完整但内容停在
+    半句处(600285 2026:依据停在「…2023年3.32、2024年」),劣势整段丢失。
+    """
+    from src.skills.dividend.dividend_skill import _llm_output_truncated
+
+    # 半句结尾 → 截断
+    assert _llm_output_truncated({
+        "strengths": [{"point": "分红连续。", "evidence": "货币资金/分红(倍)：3.48、3.32、2024年"}],
+        "weaknesses": [],
+        "watch_items": [],
+    })
+    # 完整句子 → 正常
+    assert not _llm_output_truncated({
+        "strengths": [{"point": "分红连续。", "evidence": "货币资金/分红最低 3.48 倍（2025 年）。"}],
+        "weaknesses": [{"point": "利润连降。", "evidence": "净利 YoY -22%。"}],
+        "watch_items": ["关注分红方案"],
+    })
+
+
+def test_llm_output_truncated_detects_all_empty():
+    """优势 / 劣势 / 关注点全空 → 残缺(报告会是空的)。"""
+    from src.skills.dividend.dividend_skill import _llm_output_truncated
+
+    assert _llm_output_truncated({
+        "strengths": [], "weaknesses": [], "watch_items": [],
+    })
+
+
 def test_run_skill_unknown_raises():
     with pytest.raises(KeyError):
         run_skill("does_not_exist", {}, llm=None)

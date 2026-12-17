@@ -5,7 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
@@ -84,6 +84,34 @@ _RATING_KEYS = (
     "financial_health_score", "health_score", "score",
 )
 
+# 句末标点 —— 用来判断 LLM 的输出是不是被截断
+_SENTENCE_END = "。！？!?;；.」\")"
+
+
+def _looks_truncated(text: str) -> bool:
+    """判断一段**成句的文本**是否像被截断(没以句末标点结束)。
+
+    实测 MiniMax 偶尔会返回被 max_tokens 截断的 JSON:字符串本身完整、
+    但内容在半句处结束(实测 600285 2026:「…2022年3.48、2023年3.32、2024年」)。
+    这种输出 JSON 能解析、但报告会出现半句话,必须识别出来重试。
+    """
+    t = (text or "").strip()
+    if not t:
+        return True
+    return t[-1] not in _SENTENCE_END
+
+
+def _looks_truncated_phrase(text: str) -> bool:
+    """判断一条**短短语**(关注点)是否被截断。
+
+    短语本来就不带句末标点(「关注分红方案」),所以不能用成句的规则;
+    只在为空、或明显停在连接符上(「、」「，」「:」)时判为截断。
+    """
+    t = (text or "").strip()
+    if not t:
+        return True
+    return t[-1] in "、，,;；:："
+
 
 def _normalize_llm_result(raw: Any) -> Dict[str, Any]:
     """清洗 LLM 输出:补齐 list 字段、丢掉评分字段。
@@ -106,6 +134,30 @@ def _normalize_llm_result(raw: Any) -> Dict[str, Any]:
     out.pop("risk_factors", None)
     out["summary"] = str(out.get("summary") or "").strip()
     return out
+
+
+def _llm_output_truncated(result: Dict[str, Any]) -> bool:
+    """判断 LLM 的输出是否残缺(被截断 / 优势劣势全空)。
+
+    两种情形都算残缺:
+    1. 优势 / 劣势 / 关注点**全空** —— 报告会是空的,没有任何结论
+    2. 任一条文本在半句处结束 —— 报告里会出现半句话
+    """
+    points: List[str] = []
+    for key in ("strengths", "weaknesses"):
+        for item in result.get(key) or []:
+            if isinstance(item, dict):
+                points.append(str(item.get("point") or ""))
+                points.append(str(item.get("evidence") or ""))
+            else:
+                points.append(str(item))
+    for item in result.get("watch_items") or []:
+        if _looks_truncated_phrase(str(item)):
+            return True
+
+    if not points:
+        return True
+    return any(_looks_truncated(p) for p in points)
 
 # 多年度财务趋势窗口（向 LLM 提供的近 N 年关键指标时间序列）。
 # - 默认 5 年（与「连续分红年限」口径一致）。
@@ -579,8 +631,38 @@ def run(
                         continue
                     raise chain_exc
 
+            # 输出**残缺**也要重试:MiniMax 偶尔返回被 max_tokens 截断的
+            # JSON —— 能解析,但字符串在半句处结束(实测 600285 2026:依据停在
+            # 「…2023年3.32、2024年」,劣势/关注点整段丢失)。
+            # 这种输出会让报告里出现半句话,必须重试而不是照抄。
+            for _trunc_attempt in range(3):
+                normalized = _normalize_llm_result(raw_result)
+                if not _llm_output_truncated(normalized):
+                    break
+                logger.warning(
+                    "LLM 输出残缺(第 %d 次):优势 %d 条 / 劣势 %d 条 / 关注点 %d 条,"
+                    "重试",
+                    _trunc_attempt + 1,
+                    len(normalized.get("strengths") or []),
+                    len(normalized.get("weaknesses") or []),
+                    len(normalized.get("watch_items") or []),
+                )
+                if _trunc_attempt == 2:
+                    break
+                _time.sleep(2.0)
+                raw_result = chain.invoke(
+                    {"system": system_msg, "user": user_msg},
+                )
+
         # 清洗：补齐 strengths / weaknesses / watch_items，丢掉任何评分字段。
         result = _normalize_llm_result(raw_result)
+        if _llm_output_truncated(result):
+            logger.warning(
+                "LLM 输出仍残缺(重试 3 次后):优势 %d 条 / 劣势 %d 条 / 关注点 %d 条",
+                len(result.get("strengths") or []),
+                len(result.get("weaknesses") or []),
+                len(result.get("watch_items") or []),
+            )
 
         # code 算的事实数字覆盖 LLM 输出 —— LLM 不允许臆测股息率 / 估值 / 连续年限。
         # 估值:PE / PB / 总市值 / 历史分位都来自 DB 快照,不依赖 LLM。
