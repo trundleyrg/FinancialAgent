@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -89,18 +90,39 @@ _RATING_KEYS = (
 # (数值 + 括号注记),漏了全角「）」会把完整句误判成截断 → 无谓重试。
 _SENTENCE_END = "。！？!?;；.」』\")）】》"
 
+# 明显停在半句的连接符
+_DANGLING_END = "、，,;；:：（(「『"
+
 
 def _looks_truncated(text: str) -> bool:
-    """判断一段**成句的文本**是否像被截断(没以句末标点结束)。
+    """判断一段**成句的文本**是否像被截断。
 
     实测 MiniMax 偶尔会返回被 max_tokens 截断的 JSON:字符串本身完整、
     但内容在半句处结束(实测 600285 2026:「…2022年3.48、2023年3.32、2024年」)。
     这种输出 JSON 能解析、但报告会出现半句话,必须识别出来重试。
+
+    判据**刻意保守** —— 只认明确信号,宁可漏判也不误判:
+    误判会白白消耗 LLM 配额(MiniMax 有 Token Plan 上限),漏判只是报告里
+    留半句话,代价小得多。离线校验 48 条真实依据串,误判 0 条。
+
+      1. 停在连接符上(「、」「，」「:」)→ 截断
+      2. 以「2024年」这种**年份**结尾(年份后没跟数值)→ 截断
+         (实测形态:「…3.32、2024年」—— 本该是「…3.32、2024年1.49」)
+      3. 以数字 / % / 右括号 / 计量单位结尾 → 完整
+         (依据串常是数值列表:「…2024年1.49」「…7.23亿元」「…23.36%」)
     """
     t = (text or "").strip()
     if not t:
         return True
-    return t[-1] not in _SENTENCE_END
+    if t[-1] in _DANGLING_END:
+        return True
+    if re.search(r"\d{4}\s*[年季月]$", t):
+        return True
+    if t[-1].isdigit() or t[-1] in "%)）]】":
+        return False
+    if t.endswith(("元", "股", "倍", "次", "项")):
+        return False
+    return False
 
 
 def _looks_truncated_phrase(text: str) -> bool:

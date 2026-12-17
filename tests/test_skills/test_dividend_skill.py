@@ -89,6 +89,27 @@ def test_llm_output_truncated_detects_half_sentence():
         "weaknesses": [],
         "watch_items": [],
     })
+    # 依据串是**数值列表**、以最后一个数字结尾 → 完整
+    assert not _llm_output_truncated({
+        "strengths": [{"point": "现金流覆盖充足。",
+                       "evidence": "自由现金流覆盖(倍) 2020年1.72、2021年2.72、2022年2.39、2023年1.76、2024年1.49"}],
+        "weaknesses": [],
+        "watch_items": [],
+    })
+    # 以「亿元」结尾的数值列表 → 完整(不能误判)
+    assert not _llm_output_truncated({
+        "strengths": [{"point": "规模扩张。",
+                       "evidence": "营业收入 2020年23.32亿元、2024年35.01亿元；归母净利润 2024年7.23亿元"}],
+        "weaknesses": [],
+        "watch_items": [],
+    })
+    # 实测的截断形态:数列停在「…、2024年」(本该是「…、2024年1.49」)
+    assert _llm_output_truncated({
+        "strengths": [{"point": "现金流覆盖充足。",
+                       "evidence": "货币资金/分红(倍)：2022年3.48、2023年3.32、2024年"}],
+        "weaknesses": [],
+        "watch_items": [],
+    })
 
 
 def test_llm_output_truncated_detects_all_empty():
