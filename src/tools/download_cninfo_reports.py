@@ -608,22 +608,27 @@ def _parse_dividend_announcement_title(title: str) -> tuple[int | None, str]:
 
     Returns:
         (year, kind) —— year 是**分配年度**(公告标题里的年份),
-        kind 是 'annual'(年度分配) / 'interim'(半年度分配)。
+        kind 是 'annual'(年度分配) / 'interim'(中期或半年度分配)。
         解析不出年份时返回 (None, 'annual')。
 
     为什么不能按发布时间归年:「2024年半年度权益分派实施公告」发布于 2024-08,
     若按「发布年 - 1」归年会落到 2023,与「2024年年度权益分派实施公告」
     (发布于 2025-06)撞在同一年,后入库的半年度数值会覆盖年度数值 ——
     实测东阿阿胶 2023/2024/2025 三年的分红率因此算错。
+
+    ⚠️ 「中期」也必须认:有的公司写「2024年**中期**权益分派实施公告」
+    (实测神火股份 000933)。漏了它 → 中期被标成 annual → 与同年年度分配
+    撞 dedup 键(000933, 2024, cash_dividend, annual)→ **年度分配被覆盖**,
+    2024 年只剩中期那笔,分红率从真实的约 41.8% 算成 15.67%。
     """
     if not title:
         return None, "annual"
     flat = title.replace(" ", "").replace("　", "")
-    m = re.search(r"(20\d{2})年(半年度|年度)?", flat)
+    m = re.search(r"(20\d{2})年(半年度|中期|年度)?", flat)
     if not m:
         return None, "annual"
     year = int(m.group(1))
-    kind = "interim" if m.group(2) == "半年度" else "annual"
+    kind = "interim" if m.group(2) in ("半年度", "中期") else "annual"
     return year, kind
 
 
