@@ -266,6 +266,68 @@ def _target_returns_kwargs(
     }
 
 
+def _build_multi_year_summary(
+    multi_year_raw: Dict[str, Any],
+) -> Dict[str, Dict[str, Any]]:
+    """把「多年原始三表」压成「多年指标摘要」(sustainability 消费的结构)。
+
+    单独抽出来是为了让测试能用**与 skill 完全相同**的口径构造输入 ——
+    否则测试里手搓一份字段名不同的 summary,算出来的全是 None,断言全被
+    跳过,变成假通过。
+
+    缺失字段一律 None(不用 0 冒充)。
+    """
+    summary: Dict[str, Dict[str, Any]] = {}
+    for y, stmts in (multi_year_raw or {}).items():
+        inc = stmts.get("consolidated_income_statement") or {}
+        cf = stmts.get("consolidated_cash_flow_statement") or {}
+        bs = stmts.get("consolidated_balance_sheet") or {}
+        summary[y] = {
+            # 该年数据实际用的报告期(FY / H1 / Q3 / Q1)。
+            # 年中分析时最后一年可能是不完整期间(如 2026 只有 H1),
+            # 跨年比较(YoY / CAGR / 负增长)必须先看这个字段。
+            "report_period": stmts.get("report_period") or "FY",
+            "operating_revenue": inc.get("operating_revenue"),
+            # 归母净利优先 —— 这个字段的语义是「归母净利润」:
+            #   - 趋势表列名是「归母净利润(亿元)」
+            #   - 趋势图子图 2 是「归母净利润(亿元)」
+            #   - 分红率口径 = 申报分红总额 / 归母净利润
+            #     (与年报「现金分红占归母净利润比率」同口径)
+            # 早先 net_profit 解析不出来,会 fallback 到归母净利,口径
+            # 碰巧正确;net_profit 解析修好后若仍优先取它,趋势表会
+            # 悄悄换成合并口径(东阿阿胶 2021: 96.86% vs 官方 96.52%)。
+            "net_profit": inc.get("net_profit_attributable_to_parent")
+                or inc.get("net_profit")
+                or inc.get("total_profit"),
+            # 合并净利(含少数股东损益)单列,需要时用
+            "net_profit_total": inc.get("net_profit"),
+            "net_cash_from_operations":
+                cf.get("net_cash_from_operations")
+                or cf.get("operating_cash_flow"),
+            "cash_for_dividend_and_interest":
+                cf.get("cash_for_dividend_and_interest"),
+            "total_assets": bs.get("total_assets"),
+            # ── 以下为「持续性 / 稳定性」指标新增的取数字段 ──
+            # 盈利能力:营业成本(毛利率)、营业利润 + 财务费用(利息保障倍数)
+            "operating_costs": inc.get("operating_costs"),
+            "operating_profit": inc.get("operating_profit"),
+            "financial_expenses": inc.get("financial_expenses"),
+            # 利息费用:financial_expenses 缺失时用它算利息保障倍数
+            "interest_expense_detail": inc.get("interest_expense_detail"),
+            # 现金流质量:资本开支(自由现金流)、筹资净额(借钱分红信号)
+            "cash_for_fixed_assets": cf.get("cash_for_fixed_assets"),
+            "net_cash_from_financing": cf.get("net_cash_from_financing"),
+            # 偿债:归母权益(ROE 分母)、总负债、货币资金
+            "total_equity_parent": (
+                bs.get("total_equity_attributable_to_parent_company")
+                or bs.get("total_owners_equity")
+            ),
+            "total_liabilities": bs.get("total_liabilities"),
+            "monetary_funds": bs.get("monetary_funds"),
+        }
+    return summary
+
+
 def run(
     state: FinancialState,
     llm,
@@ -343,53 +405,7 @@ def run(
                 # 同上:用稳定主键寻址,不用可变的 company_name
                 stock_code=stock_code,
             )
-            for y, stmts in multi_year_raw.items():
-                inc = stmts.get("consolidated_income_statement") or {}
-                cf = stmts.get("consolidated_cash_flow_statement") or {}
-                bs = stmts.get("consolidated_balance_sheet") or {}
-                multi_year_summary[y] = {
-                    # 该年数据实际用的报告期(FY / H1 / Q3 / Q1)。
-                    # 年中分析时最后一年可能是不完整期间(如 2026 只有 H1),
-                    # 跨年比较(YoY / CAGR / 负增长)必须先看这个字段。
-                    "report_period": stmts.get("report_period") or "FY",
-                    "operating_revenue": inc.get("operating_revenue"),
-                    # 归母净利优先 —— 这个字段的语义是「归母净利润」:
-                    #   - 趋势表列名是「归母净利润(亿元)」
-                    #   - 趋势图子图 2 是「归母净利润(亿元)」
-                    #   - 分红率口径 = 申报分红总额 / 归母净利润
-                    #     (与年报「现金分红占归母净利润比率」同口径)
-                    # 早先 net_profit 解析不出来,会 fallback 到归母净利,口径
-                    # 碰巧正确;net_profit 解析修好后若仍优先取它,趋势表会
-                    # 悄悄换成合并口径(东阿阿胶 2021: 96.86% vs 官方 96.52%)。
-                    "net_profit": inc.get("net_profit_attributable_to_parent")
-                        or inc.get("net_profit")
-                        or inc.get("total_profit"),
-                    # 合并净利(含少数股东损益)单列,需要时用
-                    "net_profit_total": inc.get("net_profit"),
-                    "net_cash_from_operations":
-                        cf.get("net_cash_from_operations")
-                        or cf.get("operating_cash_flow"),
-                    "cash_for_dividend_and_interest":
-                        cf.get("cash_for_dividend_and_interest"),
-                    "total_assets": bs.get("total_assets"),
-                    # ── 以下为「持续性 / 稳定性」指标新增的取数字段 ──
-                    # 盈利能力:营业成本(毛利率)、营业利润 + 财务费用(利息保障倍数)
-                    "operating_costs": inc.get("operating_costs"),
-                    "operating_profit": inc.get("operating_profit"),
-                    "financial_expenses": inc.get("financial_expenses"),
-                    # 利息费用:financial_expenses 缺失时用它算利息保障倍数
-                    "interest_expense_detail": inc.get("interest_expense_detail"),
-                    # 现金流质量:资本开支(自由现金流)、筹资净额(借钱分红信号)
-                    "cash_for_fixed_assets": cf.get("cash_for_fixed_assets"),
-                    "net_cash_from_financing": cf.get("net_cash_from_financing"),
-                    # 偿债:归母权益(ROE 分母)、总负债、货币资金
-                    "total_equity_parent": (
-                        bs.get("total_equity_attributable_to_parent_company")
-                        or bs.get("total_owners_equity")
-                    ),
-                    "total_liabilities": bs.get("total_liabilities"),
-                    "monetary_funds": bs.get("monetary_funds"),
-                }
+            multi_year_summary = _build_multi_year_summary(multi_year_raw)
         except Exception as exc:
             logger.warning("多年财务数据拉取失败 (%s): %s", company_name, exc)
 
