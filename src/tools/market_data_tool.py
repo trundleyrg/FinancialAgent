@@ -493,17 +493,31 @@ def get_stock_market_data(stock_code: str) -> Dict[str, Any]:
         logger.debug("加载 DB 日线 close_price 失败 %s: %s", code, exc)
 
     # 2) akshare 实时（失败不抛，仅记 error）
+    #
+    #    ⚠️ akshare 内部 requests.get **不设 timeout** —— 网络挂住时会无限期
+    #    阻塞(实测 pytest 因此卡死 30 分钟)。这里加超时保护,超时就走 DB 快照
+    #    兜底(fallback 里已经有 pe_pb_history / basic_info)。
+    from src.tools.net_guard import DEFAULT_TIMEOUT, call_with_timeout
+
     try:
-        basic = get_stock_basic_info(stock_code)
-        # basic_info 里已有 _snapshot_source 时不要覆盖公司名/主营等信息；
-        # error 字段不进 basic_info，集中在 fallback["error"] 表达。
-        for k, v in (basic or {}).items():
-            if k.startswith("_") or k == "error":
-                continue
-            fallback["basic_info"].setdefault(k, v)
-        if isinstance(basic, dict) and basic.get("error"):
+        basic, timed_out = call_with_timeout(
+            lambda: get_stock_basic_info(stock_code),
+            DEFAULT_TIMEOUT,
+        )
+        if timed_out:
+            logger.warning("获取股票基础信息超时 %s", stock_code)
             if fallback.get("error") is None:
-                fallback["error"] = basic["error"]
+                fallback["error"] = f"获取股票基础信息超时({DEFAULT_TIMEOUT}s)"
+        else:
+            # basic_info 里已有 _snapshot_source 时不要覆盖公司名/主营等信息；
+            # error 字段不进 basic_info，集中在 fallback["error"] 表达。
+            for k, v in (basic or {}).items():
+                if k.startswith("_") or k == "error":
+                    continue
+                fallback["basic_info"].setdefault(k, v)
+            if isinstance(basic, dict) and basic.get("error"):
+                if fallback.get("error") is None:
+                    fallback["error"] = basic["error"]
     except Exception as e:  # pragma: no cover - 防御性兜底
         logger.error("获取股票基础信息失败 %s: %s", stock_code, e)
         if fallback.get("error") is None:
@@ -512,7 +526,16 @@ def get_stock_market_data(stock_code: str) -> Dict[str, Any]:
     try:
         # 仅在 DB 快照缺失时才走 akshare 历史接口
         if not fallback["pe_pb_history"]:
-            fallback["pe_pb_history"] = get_stock_pe_pb_history(stock_code)
+            history, timed_out = call_with_timeout(
+                lambda: get_stock_pe_pb_history(stock_code),
+                DEFAULT_TIMEOUT,
+            )
+            if timed_out:
+                logger.warning("获取PE/PB历史超时 %s", stock_code)
+                if fallback.get("error") is None:
+                    fallback["error"] = f"获取PE/PB历史超时({DEFAULT_TIMEOUT}s)"
+            else:
+                fallback["pe_pb_history"] = history or []
     except Exception as e:  # pragma: no cover - 防御性兜底
         logger.error("获取PE/PB历史失败 %s: %s", stock_code, e)
         if fallback.get("error") is None:

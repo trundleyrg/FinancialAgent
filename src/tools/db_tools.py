@@ -9,6 +9,37 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger("Agent.DB")
 
 
+# 三表记录里的非分析字段(created_at / updated_at 等)。
+# 它们是 datetime 对象,直接 json.dumps 会抛
+# 「Object of type datetime is not JSON serializable」——
+# 实测 cyclical skill 一调用就炸(它把整个 financial_data 塞进 prompt)。
+# 对分析没用的字段就该在源头去掉。
+_RECORD_META_FIELDS = ("created_at", "updated_at", "id")
+
+
+def strip_record_metadata(data: Dict[str, Any]) -> Dict[str, Any]:
+    """去掉三表记录里的 created_at / updated_at / id 等非分析字段。
+
+    Args:
+        data: ``{"balance_sheet": {...}, "income_statement": {...}, ...}``
+            —— 每张表是「字段名 → 值」的 dict。
+
+    Returns:
+        清洗后的新 dict(不修改入参)。
+    """
+    if not isinstance(data, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for table, row in data.items():
+        if not isinstance(row, dict):
+            out[table] = row
+            continue
+        out[table] = {
+            k: v for k, v in row.items() if k not in _RECORD_META_FIELDS
+        }
+    return out
+
+
 def _looks_like_stock_code(value: str) -> bool:
     """判断字符串是否形似 A 股股票代码(6 位纯数字,允许 sh/sz/bj 前缀)。
 

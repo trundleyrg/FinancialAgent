@@ -1,0 +1,52 @@
+feat(cyclical): 周期股分析接入公司业务信息,去掉个股评分
+
+新增:公司经营什么(周期分析的起点)
+    财务报表里只有钱,没有「钱是赚什么的」。做周期股分析第一步就得知道
+    公司经营什么、收入与利润来自哪些产品 —— 神火股份电解铝占主营收入 68.78%
+    却贡献 86.20% 分部利润,煤炭只占 12.63%,两者受的价格周期完全不同。
+
+    数据源(三个,互为备份,akshare):
+    - 巨潮 stock_profile_cninfo → 所属行业 / 主营业务 / 经营范围 / 机构简介
+    - 同花顺 stock_zyjs_ths     → 主营业务 / 产品类型 / 产品名称
+    - 东财 stock_zygc_em        → 主营构成(按产品/行业/地区,含收入占比、
+                                利润占比、分部毛利率),**多期**
+    东财接口要带市场前缀(SZ000933),用纯 6 位代码会返回缺字段的响应。
+
+    落库到新表 company_profile / company_business_segment —— 与
+    StockMarketSnapshot 同样的考虑:akshare 频繁断连,缓存后外网挂了仍能读。
+
+    周期驱动变量:code 维护「产品 → 驱动变量」映射表(煤/铝/铜/钢/水泥/
+    化肥/纸/生猪…30+ 项,按关键词长度降序匹配,「电解铝」先于「铝」命中);
+    未命中的产品交给 LLM 判断,并在 notes 里标明「需自行判断」,不假装知道。
+
+输出契约:去掉个股评分
+    与 dividend skill 口径一致 —— 去掉 investment_rating / cash_flow_health
+    等评分字段,改为输出 business_overview / cycle_drivers / segment_analysis
+    / strengths / weaknesses / watch_items。
+
+fix:cyclical skill 三个既有 bug(之前一调用就炸)
+    1. json.dumps 遇 datetime:三表记录带 created_at/updated_at,
+       整个 financial_data 塞进 prompt 时报「Object of type datetime is not
+       JSON serializable」。→ 加字段白名单过滤(cyclical_tools)。
+    2. ChatPromptTemplate 把 JSON 里的花括号当模板变量,报「Invalid format
+       specifier in f-string template」。→ 改用 {system}/{user} 占位。
+    3. 估值取不到:market_data.get("pe_ratio") 恒为 0(估值在 pe_pb_history
+       里,且没有 DB 快照兜底)。→ 照 dividend 的方式取,并回退 stock_market_snapshot。
+
+fix:通用计算口径
+    - 所有者权益缺失时用「资产总计 − 负债合计」兜底(实测神火 000933 的
+      2026H1 资产负债表权益小计全 NULL,导致 ROE / 产权比率算成 0,
+      LLM 把它当真实数值写进报告)。ROE 0 → 18.86%,产权比率 0 → 0.73。
+    - 利息保障倍数加 interest_expense_detail 兜底(financial_expenses
+      在库里普遍为 NULL)。0 → 62.87 倍。
+
+fix:联网调用加超时保护(新增 src/tools/net_guard.py)
+    akshare 内部的 requests.get **不设 timeout** —— 网络挂住时无限期阻塞。
+    实测 pytest 因一次 akshare 调用卡死 30 分钟;生产环境外网异常时 skill
+    也会挂住而不是走已有的降级路径(DB 快照 / 本地缓存)。
+    → 守护线程 + 超时,超时即走降级;公司业务信息抓取与行情抓取都纳入保护。
+
+测试:新增 26 个用例(驱动变量映射 / 报告期过滤 / 降级路径 / 契约 / 字段过滤
+      / 业务信息失败不中断分析);cyclical 既有测试改为 mock 掉联网
+      (测试不该依赖网络)。全套 717 passed / 8 skipped。
+

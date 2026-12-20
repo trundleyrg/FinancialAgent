@@ -959,6 +959,82 @@ class StockMarketSnapshot(Model):
         )
 
 
+class CompanyProfile(Model):
+    """公司概况(业务内容)—— 财务报表里没有,必须联网抓。
+
+    设计目的：周期股分析的第一步是「知道这家公司经营什么」——
+    神火股份是煤炭 + 电解铝(铝占主营收入 69%),煤炭只占 13%,
+    两者受的价格周期完全不同。不带业务信息做周期定位,只能靠猜。
+
+    字段来自三个联网源(互为备份):
+    - 巨潮 ``stock_profile_cninfo``: 所属行业 / 主营业务 / 经营范围 / 机构简介
+    - 同花顺 ``stock_zyjs_ths``: 主营业务 / 产品类型 / 产品名称 / 经营范围
+    - 东财 ``stock_zygc_em``: 主营构成明细(见 CompanyBusinessSegment)
+
+    落库是为了外网挂掉时仍能读到 —— 与 StockMarketSnapshot 同样的考虑
+    (akshare 接口在 2026-09~12 频繁断连)。
+    """
+    id = AutoField(primary_key=True)
+    stock_code = CharField(max_length=20, null=False, index=True)
+    company_name = CharField(max_length=255, null=True, help_text="公司全称")
+
+    industry = CharField(max_length=128, null=True, help_text="所属行业")
+    main_business = TextField(null=True, help_text="主营业务")
+    business_scope = TextField(null=True, help_text="经营范围")
+    company_intro = TextField(null=True, help_text="机构简介/公司简介")
+    product_types = CharField(max_length=512, null=True, help_text="产品类型(同花顺)")
+    product_names = CharField(max_length=1024, null=True, help_text="产品名称(同花顺)")
+
+    source = CharField(max_length=64, null=False, help_text="数据来源接口名")
+    created_at = DateTimeField(default=datetime.now)  # 记录创建时间
+    updated_at = DateTimeField(default=datetime.now)  # 记录更新时间,自动维护
+
+    class Meta:
+        database = db
+        table_name = 'company_profile'
+        indexes = (
+            (('stock_code',), True),  # UNIQUE —— 一只股票一行(最新)
+        )
+
+
+class CompanyBusinessSegment(Model):
+    """主营构成明细 —— 按产品 / 行业 / 地区拆的收入、占比与毛利率。
+
+    多期存储(按报告期),能看到业务结构的变化:神火电解铝占比从 60% 升到 69%,
+    说明周期暴露在变。
+
+    数据源:东财 ``stock_zygc_em``(需带市场前缀,深市 SZ / 沪市 SH)。
+    """
+    id = AutoField(primary_key=True)
+    stock_code = CharField(max_length=20, null=False, index=True)
+    report_date = DateField(null=False, index=True, help_text="报告期(取最新一期)")
+    segment_type = CharField(
+        max_length=32, null=False,
+        help_text="分类类型:按产品分类 / 按行业分类 / 按地区分类",
+    )
+    item_name = CharField(max_length=128, null=False, help_text="主营构成项目名")
+
+    revenue = FloatField(null=True, help_text="主营收入(元)")
+    revenue_ratio = FloatField(null=True, help_text="收入比例(0-1)")
+    cost = FloatField(null=True, help_text="主营成本(元)")
+    cost_ratio = FloatField(null=True, help_text="成本比例(0-1)")
+    profit = FloatField(null=True, help_text="主营利润(元)")
+    profit_ratio = FloatField(null=True, help_text="利润比例(0-1)")
+    gross_margin = FloatField(null=True, help_text="毛利率(0-1)")
+
+    source = CharField(max_length=64, null=False)
+    created_at = DateTimeField(default=datetime.now)  # 记录创建时间
+    updated_at = DateTimeField(default=datetime.now)  # 记录更新时间,自动维护
+
+    class Meta:
+        database = db
+        table_name = 'company_business_segment'
+        indexes = (
+            (('stock_code', 'report_date', 'segment_type', 'item_name'), True),
+            (('stock_code', 'report_date'), False),
+        )
+
+
 # --- 2. Pydantic V2 Models (用于结构化输出提取) ---
 
 class MetricItem(BaseModel):

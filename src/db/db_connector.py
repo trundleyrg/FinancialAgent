@@ -64,6 +64,7 @@ from src.db.models import (
     ShareStructure, CapitalChangeEvent, SkillAnalysisResult,
     StockMarketSnapshot, StockDailyPrice,
     QuarterlyFinancialMetrics,
+    CompanyProfile, CompanyBusinessSegment,
 )
 from src.utils.logger import db_logger
 
@@ -487,6 +488,7 @@ class DatabaseConnector:
             ShareStructure, CapitalChangeEvent,
             SkillAnalysisResult, StockMarketSnapshot,
             StockDailyPrice,
+            CompanyProfile, CompanyBusinessSegment,
         ]
 
         def _wrap_save(model_class):
@@ -533,8 +535,9 @@ class DatabaseConnector:
             SkillAnalysisResult, StockMarketSnapshot,
             StockDailyPrice,
             QuarterlyFinancialMetrics,
+            CompanyProfile, CompanyBusinessSegment,
         ]
-        
+
         for table in tables:
             self._create_duckdb_table_for_model(table)
         

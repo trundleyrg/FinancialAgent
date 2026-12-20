@@ -16,6 +16,34 @@ def _safe_divide(numerator: float, denominator: float, default: float = 0.0) -> 
     return numerator / denominator
 
 
+def _equity_from_balance_sheet(bs: Dict[str, Any]) -> float:
+    """取所有者权益,缺失时用「资产总计 − 负债合计」兜底。
+
+    为什么需要兜底:PDF 解析常漏掉「所有者权益合计」小计行 —— 实测神火股份
+    000933 的 2026H1 资产负债表,``total_owners_equity`` /
+    ``total_equity_attributable_to_parent_company`` 全是 NULL。
+    没有兜底时 ROE / Debt-to-Equity 会算成 0(而不是「无数据」),
+    LLM 会把 0 当成真实数值写进报告。
+
+    「资产总计 − 负债合计」= 所有者权益合计,是会计恒等式(含少数股东权益)。
+    """
+    if not bs:
+        return 0.0
+    for key in (
+        "total_owners_equity",
+        "total_equity",
+        "total_equity_attributable_to_parent_company",
+    ):
+        v = _get_value(bs, key)
+        if v:
+            return v
+    total_assets = _get_value(bs, "total_assets")
+    total_liabilities = _get_value(bs, "total_liabilities")
+    if total_assets and total_liabilities and total_assets > total_liabilities:
+        return total_assets - total_liabilities
+    return 0.0
+
+
 def _get_value(data: Dict[str, Any], *keys, default: float = 0.0) -> float:
     """
     从字典中获取值，支持多级键查找
@@ -77,8 +105,7 @@ def calculate_profitability(
         bs = balance_sheet or {}
         total_assets = _get_value(bs, "total_assets") or _get_value(income_statement, "total_assets")
         equity = (
-            _get_value(bs, "total_owners_equity")
-            or _get_value(bs, "total_equity")
+            _equity_from_balance_sheet(bs)
             or _get_value(income_statement, "equity")
         )
 
@@ -176,10 +203,8 @@ def calculate_solvency(balance_sheet: Dict[str, Any], income_statement: Optional
         total_assets = _get_value(balance_sheet, "total_assets")
 
         # 股东权益（DB 字段名为 total_owners_equity，兼容 total_equity）
-        total_equity = (
-            _get_value(balance_sheet, "total_owners_equity")
-            or _get_value(balance_sheet, "total_equity")
-        )
+        # 缺失时用「资产 − 负债」兜底(见 _equity_from_balance_sheet)
+        total_equity = _equity_from_balance_sheet(balance_sheet or {})
 
         # 资产负债率
         debt_to_asset = _safe_divide(total_liabilities, total_assets) * 100
@@ -196,10 +221,14 @@ def calculate_solvency(balance_sheet: Dict[str, Any], income_statement: Optional
                 or _get_value(income_statement, "operating_profit")
                 or _get_value(income_statement, "net_profit")
             )
-            # interest_expense 有时记在财务费用（financial_expenses）中
+            # interest_expense 有时记在财务费用（financial_expenses）中;
+            # PDF 解析常常抽不到 financial_expenses,只留「利息费用」明细
+            # (interest_expense_detail)—— 实测 000423 / 600285 / 000933 都是
+            # financial_expenses 为 NULL、interest_expense_detail 有值。
             interest_expense = (
                 _get_value(income_statement, "interest_expense")
                 or _get_value(income_statement, "financial_expenses")
+                or _get_value(income_statement, "interest_expense_detail")
             )
             if interest_expense and interest_expense > 0:
                 interest_coverage = _safe_divide(ebit, interest_expense)
