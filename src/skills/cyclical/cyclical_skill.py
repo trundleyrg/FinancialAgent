@@ -11,6 +11,8 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from src.graph.state import FinancialState
 from src.skills.cyclical.cyclical_business import build_business_context
+from src.skills.cyclical.cyclical_facts import compute_cyclical_facts
+from src.skills.cyclical.cyclical_report import build_cyclical_report
 from src.skills.cyclical.cyclical_tools import filter_financial_data
 from src.tools.calculation_tools import (
     calculate_cyclical_metrics,
@@ -18,7 +20,11 @@ from src.tools.calculation_tools import (
     calculate_profitability,
     calculate_solvency,
 )
-from src.tools.db_tools import get_all_financial_data
+from src.tools.db_tools import (
+    get_all_financial_data,
+    get_multi_year_financial_data,
+)
+from src.tools.multi_year_summary import build_multi_year_summary
 from src.tools.market_data_tool import get_stock_market_data
 from src.tools.skill_result_writer import save_skill_result
 from src.skills._loader import read_skill_description
@@ -36,6 +42,9 @@ _USER_PROMPT = (
 )
 
 DESCRIPTION = read_skill_description(SKILL_DIR / "SKILL.md")
+
+# 多年周期指标的窗口长度(与 dividend 的 DEFAULT_TREND_YEARS 一致)
+DEFAULT_TREND_YEARS = 5
 
 # LLM 输出里必须丢掉的评分 / 评级字段 —— 与 dividend skill 口径一致:
 # 本项目不做个股分数评价,评级由 summary skill 统一给。
@@ -127,17 +136,30 @@ def _normalize_llm_result(raw: Any) -> Dict[str, Any]:
     return out
 
 
-def run(state: FinancialState, llm) -> Dict[str, Any]:
+def run(
+    state: FinancialState,
+    llm,
+    trend_years: int | None = None,
+) -> Dict[str, Any]:
     """周期股分析 skill；返回 state delta。
 
     字段语义与原 `create_cyclical_analysis(llm)` 节点保持一致：
     - 成功：`{"cyclical_analysis": <dict>}`
     - 失败：`{"cyclical_analysis": None, "error_msg": "..."}`
+
+    Args:
+        state: FinancialState（必传）。
+        llm: 已构造好的 LangChain LLM 实例。
+        trend_years: 多年周期指标的窗口长度(默认 5,与 dividend 一致)。
     """
     company_name = state.get("company_name")
     stock_code = state.get("stock_code")
     report_year = state.get("report_year")
     report_period = state.get("report_period")
+
+    years_window = trend_years if trend_years is not None else DEFAULT_TREND_YEARS
+    if years_window < 1:
+        years_window = 1
 
     if not company_name or not report_year:
         logger.error("缺少公司信息，无法进行周期股分析")
@@ -209,7 +231,26 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             "market_valuation": valuation,
         }
 
-        # 5. 拼装 prompt（SKILL.md 指令 + 财务数据 + 分析指标 + 业务信息）
+        # 4b. 多年周期事实指标 —— 周期分析看的是**轨迹**(毛利率位置、库存
+        #     周期、CAPEX 扩张),单期指标说明不了周期位置。
+        facts: Dict[str, Any] = {}
+        if stock_code and report_year:
+            try:
+                multi_raw = get_multi_year_financial_data(
+                    company_name=company_name,
+                    start_year=report_year - (years_window - 1),
+                    end_year=report_year,
+                    period=report_period or "FY",
+                    stock_code=stock_code,
+                )
+                facts = compute_cyclical_facts(
+                    build_multi_year_summary(multi_raw)
+                )
+            except Exception as exc:
+                logger.warning("多年周期指标计算失败: %s", exc)
+
+        # 5. 拼装 prompt（SKILL.md 指令 + 财务数据 + 分析指标 + 业务信息
+        #    + 多年周期指标）
         #    财务数据要过滤:三表全量约 200+ 字段/张,含 created_at/updated_at
         #    (datetime,直接 json.dumps 会炸),且体积会触发 MiniMax 静默回空。
         system_msg = (
@@ -223,6 +264,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             )
             + "\n\n## 分析指标\n"
             + json.dumps(analysis_metrics, ensure_ascii=False, separators=(",", ":"))
+            + "\n\n## 多年周期指标轨迹\n"
+            + json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
         )
         user_msg = _USER_PROMPT.format(
             company_name=company_name,
@@ -253,6 +296,31 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             len(result.get("weaknesses") or []),
         )
 
+        # 写独立 markdown 报告(与 dividend 对称,便于后续合并)
+        markdown_path: str | None = None
+        if stock_code and report_year:
+            try:
+                memory_dir = Path("data") / stock_code / "memory"
+                memory_dir.mkdir(parents=True, exist_ok=True)
+                md_path = memory_dir / (
+                    f"分析报告_周期_{company_name}_{stock_code}_{report_year}.md"
+                )
+                md_content = build_cyclical_report(
+                    result,
+                    facts=facts,
+                    business_context=business_context,
+                    valuation=valuation,
+                    company_name=company_name,
+                    stock_code=stock_code,
+                    report_year=report_year,
+                    report_period=report_period,
+                )
+                md_path.write_text(md_content, encoding="utf-8")
+                markdown_path = str(md_path)
+                logger.info("周期股分析报告已生成: %s", markdown_path)
+            except Exception as exc:
+                logger.warning("周期股报告生成失败: %s", exc)
+
         # 持久化到 skill_analysis_results（失败仅日志，不影响返回）
         save_skill_result(
             "cyclical", state, result,
@@ -260,6 +328,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
                 "financial_data": financial_data,
                 "analysis_metrics": analysis_metrics,
                 "business_context": business_context,
+                "cycle_facts": facts,
+                "markdown_path": markdown_path,
             },
         )
 

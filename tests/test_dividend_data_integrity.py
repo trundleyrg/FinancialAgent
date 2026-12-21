@@ -10,7 +10,7 @@
 import pytest
 
 from src.db.db_connector import get_db
-from src.skills.dividend.dividend_skill import _build_multi_year_summary
+from src.tools.multi_year_summary import build_multi_year_summary
 from src.skills.dividend.dividend_sustainability import compute_sustainability
 from src.skills.dividend.dividend_tools import fetch_total_shares_by_year
 from src.tools.db_tools import get_multi_year_financial_data
@@ -33,7 +33,7 @@ def _summary(code: str, start_year: int, end_year: int):
         company_name=None, start_year=start_year, end_year=end_year,
         period="FY", stock_code=code,
     )
-    return _build_multi_year_summary(raw)
+    return build_multi_year_summary(raw)
 
 
 def _shares(code: str, start_year: int, end_year: int):
