@@ -73,6 +73,33 @@ def _num(v: Any) -> Optional[float]:
     return f
 
 
+# 各数据源对应的**公开网页** —— 报告末尾的「参考链接」章节要引用,
+# 让读者能自己去核对报告里的业务信息(那部分不是从本地数据库读出来的)。
+SOURCE_PAGES: Dict[str, str] = {
+    "cninfo": "https://www.cninfo.com.cn/new/disclosure/stock?stockCode={code}",
+    "ths": "https://basic.10jqka.com.cn/new/{code}/operate.html",
+    "zygc_em": (
+        "https://emweb.securities.eastmoney.com/PC_HSF10/BusinessAnalysis/"
+        "Index?type=web&code={market}#"
+    ),
+}
+
+SOURCE_LABELS: Dict[str, str] = {
+    "cninfo": "巨潮资讯 · 公司概况(所属行业 / 主营业务 / 经营范围 / 机构简介)",
+    "ths": "同花顺 F10 · 主营介绍(主营业务 / 产品类型 / 产品名称)",
+    "zygc_em": "东方财富 · 主营构成(按产品 / 行业 / 地区的收入、占比与毛利率)",
+}
+
+
+def source_page_url(source: str, stock_code: str) -> Optional[str]:
+    """数据源 → 公开网页 URL(读者可自行核对)。"""
+    template = SOURCE_PAGES.get(source)
+    if not template:
+        return None
+    code = (stock_code or "").strip().zfill(6)
+    return template.format(code=code, market=_market_prefix(code))
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 联网抓取
 # ──────────────────────────────────────────────────────────────────────────────
@@ -136,6 +163,15 @@ def fetch_company_profile(stock_code: str) -> Dict[str, Any]:
 
     if sources:
         profile["source"] = "+".join(sources)
+        # 记录每个成功源的公开网页(报告末尾「参考链接」章节要引用)
+        profile["source_pages"] = [
+            {
+                "source": s,
+                "label": SOURCE_LABELS.get(s, s),
+                "url": source_page_url(s, code),
+            }
+            for s in sources
+        ]
     else:
         logger.warning("公司概况全部数据源失败 %s", code)
         return {}

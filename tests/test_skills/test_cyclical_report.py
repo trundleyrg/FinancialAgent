@@ -208,3 +208,77 @@ def test_report_handles_missing_everything():
     md = build_cyclical_report({}, company_name="X", stock_code="000001")
     assert "# 周期股分析报告 - X (000001)" in md
     assert "- 暂无" in md
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 参考链接(外部来源)
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def test_report_lists_external_source_pages():
+    """业务信息来自外部 → 报告末尾要有「参考链接」章节并给出可核对链接。"""
+    business = {
+        "available": True,
+        "profile": {"所属行业": "有色金属冶炼", "主营业务": "电解铝"},
+        "source_pages": [
+            {
+                "source": "cninfo",
+                "label": "巨潮资讯 · 公司概况",
+                "url": "https://www.cninfo.com.cn/new/disclosure/stock?stockCode=000933",
+                "used_for": "公司经营什么 · 业务信息",
+            },
+        ],
+    }
+    md = build_cyclical_report(
+        {"strengths": [], "weaknesses": [], "watch_items": []},
+        facts=compute_cyclical_facts(_summary()),
+        business_context=business,
+        company_name="测试", stock_code="000933", report_year=2026,
+    )
+    assert "## 参考链接" in md
+    assert "cninfo.com.cn" in md
+    assert "公司经营什么 · 业务信息" in md
+    # 参考链接要在最后
+    assert md.index("## 参考链接") > md.index("## 附录 B")
+    # 说明这些不是本地库的数据
+    assert "外部公开来源" in md
+
+
+def test_report_reference_section_absent_without_external_sources():
+    """没有外部来源 → 不渲染「参考链接」章节(不要留空章节)。"""
+    md = build_cyclical_report(
+        {"strengths": [], "weaknesses": [], "watch_items": []},
+        facts=compute_cyclical_facts(_summary()),
+        business_context={"available": False, "notes": []},
+        company_name="测试", stock_code="000933", report_year=2026,
+    )
+    assert "## 参考链接" not in md
+
+
+def test_report_reference_section_marks_live_valuation():
+    """估值来自 akshare 实时(非本地库)→ 也要列行情页链接。"""
+    md = build_cyclical_report(
+        {"strengths": [], "weaknesses": [], "watch_items": []},
+        facts=compute_cyclical_facts(_summary()),
+        business_context={"available": False, "notes": []},
+        valuation={"source": "market_data", "pe_ratio": 5.97, "pb_ratio": 1.57,
+                   "current_price": 21.23, "market_cap": 4.7e10},
+        company_name="测试", stock_code="000933", report_year=2026,
+    )
+    assert "## 参考链接" in md
+    assert "quote.eastmoney.com" in md
+    assert "附录 A · 估值" in md
+
+
+def test_source_page_url_formats():
+    """三个源的公开链接格式要对。"""
+    from src.tools.company_profile_fetcher import source_page_url
+
+    assert "stockCode=000933" in source_page_url("cninfo", "000933")
+    assert source_page_url("ths", "000933") == (
+        "https://basic.10jqka.com.cn/new/000933/operate.html"
+    )
+    # 深市带 SZ 前缀,沪市带 SH
+    assert "code=SZ000933" in source_page_url("zygc_em", "000933")
+    assert "code=SH600285" in source_page_url("zygc_em", "600285")
+    assert source_page_url("unknown", "000933") is None

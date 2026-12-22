@@ -408,6 +408,50 @@ def build_business_context(
         ),
         "cycle_drivers": drivers,
         "top_products": top_products,
+        # 外部来源(非本地数据库)的公开链接 —— 报告末尾「参考链接」章节要引用
+        "source_pages": _collect_source_pages(profile, segments, stock_code),
         "notes": notes,
     }
     return ctx
+
+
+def _collect_source_pages(
+    profile: Optional[Dict[str, Any]],
+    segments: List[Dict[str, Any]],
+    stock_code: str,
+) -> List[Dict[str, Any]]:
+    """汇总本次用到的**外部来源**及其公开网页链接。
+
+    报告里「公司经营什么」那一节(主营业务 / 主营构成 / 驱动变量)不是从本地
+    数据库读出来的,而是联网抓的 —— 读者要能自己去核对,就得给出链接。
+
+    Returns:
+        [{"source", "label", "url", "used_for"}],按使用顺序。
+    """
+    from src.tools.company_profile_fetcher import (
+        SOURCE_LABELS,
+        source_page_url,
+    )
+
+    used: List[str] = []
+    # 概况:profile.source 形如 "cninfo+ths"
+    if profile:
+        for s in str(profile.get("source") or "").split("+"):
+            if s and s not in used:
+                used.append(s)
+    # 主营构成:只有拿到数据才算用了这个源
+    if segments and "zygc_em" not in used:
+        used.append("zygc_em")
+
+    pages: List[Dict[str, Any]] = []
+    for s in used:
+        url = source_page_url(s, stock_code)
+        if not url:
+            continue
+        pages.append({
+            "source": s,
+            "label": SOURCE_LABELS.get(s, s),
+            "url": url,
+            "used_for": "公司经营什么 · 业务信息",
+        })
+    return pages

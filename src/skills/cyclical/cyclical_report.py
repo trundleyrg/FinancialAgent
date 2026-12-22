@@ -308,6 +308,46 @@ def build_cyclical_report(
         "",
     ]
 
+    # ── 参考链接(外部来源) ────────────────────────────────────────────────
+    # 业务信息不是从本地数据库读的,而是联网抓的 —— 给出公开链接,
+    # 读者可以自己去核对报告里的「公司经营什么」。
+    source_pages = list(business_context.get("source_pages") or [])
+    # 估值:来自 akshare 实时接口时也是外部来源(不是本地库),给出行情页链接
+    if valuation.get("source") == "market_data" and stock_code:
+        from src.tools.company_profile_fetcher import _market_prefix
+
+        code = stock_code.strip().zfill(6)
+        quote_url = (
+            f"https://quote.eastmoney.com/{_market_prefix(code).lower()}.html"
+        )
+        source_pages.append({
+            "source": "quote_em",
+            "label": "东方财富 · 行情估值(PE / PB / 股价 / 市值)",
+            "url": quote_url,
+            "used_for": "附录 A · 估值",
+        })
+
+    if source_pages:
+        sec_ref = [
+            "## 参考链接", "",
+            "> 本报告的「公司经营什么」章节(主营业务、经营范围、主营构成、"
+            "价格驱动变量)以及部分估值来自下列**外部公开来源**,不在本地数据库内 —— "
+            "请以链接页面为准。", "",
+            "| 来源 | 内容 | 链接 |",
+            "|------|------|------|",
+        ]
+        for page in source_pages:
+            url = page.get("url") or ""
+            link = f"[{url}]({url})" if url else "N/A"
+            sec_ref.append(
+                f"| {_md_escape(page.get('label') or page.get('source'))} | "
+                f"{_md_escape(page.get('used_for') or '公司经营什么 · 业务信息')} | "
+                f"{link} |"
+            )
+        sec_ref += ["", "---", ""]
+    else:
+        sec_ref = []
+
     return "\n".join(
         header
         + sec_business
@@ -319,4 +359,5 @@ def build_cyclical_report(
         + sec_watch
         + sec_val
         + sec_cal
+        + sec_ref
     )
