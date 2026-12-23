@@ -52,6 +52,19 @@ def test_is_valid_q3_report(dl):
     assert dl._is_valid_report("羚锐制药2025年第三季度报告", 2025, "Q3") is True
 
 
+def test_is_valid_accepts_short_season_titles(dl):
+    """季报标题有两种写法,都要认。
+
+    实测神火股份 000933 的 2026 一季报 / 三季报**不带公司简称**、且用
+    「一季度 / 三季度」(不是「第一季度 / 第三季度」)——
+      「2026年一季度报告」「2026年三季度报告」
+    早先只认「第一季度报告 / 第三季度报告」,导致它的季报**完全搜不到**
+    (下载时静默跳过,分析时只能用半年报数据)。
+    """
+    assert dl._is_valid_report("2026年一季度报告", 2026, "Q1") is True
+    assert dl._is_valid_report("2026年三季度报告", 2026, "Q3") is True
+
+
 @pytest.mark.parametrize(
     "title",
     [

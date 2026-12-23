@@ -83,6 +83,28 @@ def test_detect_statement_kind_prefers_longer_keyword():
     assert detect("合并所有者权益变动表") == "合并所有者权益变动表"
 
 
+def test_detect_statement_kind_handles_quarterly_title_with_ytd():
+    """季报标题多一段「年初到报告期末」也要认。
+
+    实测神火股份 000933 的 2026 三季报写「2、合并年初到报告期末利润表」
+    /「3、合并年初到报告期末现金流量表」—— 不认它会识别不出报表边界,
+    跨页合并会串表,三表最终只解析出资产负债表。
+    """
+    detect = PDFChapterExtractor._detect_statement_kind
+    assert detect("2、合并年初到报告期末利润表") == "合并年初到报告期末利润表"
+    assert detect("3、合并年初到报告期末现金流量表") == "合并年初到报告期末现金流量表"
+
+
+def test_section_title_variants_include_quarterly_statements():
+    """章节查找要认季报表名变体(否则 TOC / 文本 fallback 都找不到)。"""
+    ex = PDFChapterExtractor.__new__(PDFChapterExtractor)
+    variants = ex._section_title_variants("合并利润表")
+    assert "合并年初到报告期末利润表" in variants
+    assert "合并利润表" in variants
+    variants_cf = ex._section_title_variants("合并现金流量表")
+    assert "合并年初到报告期末现金流量表" in variants_cf
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 顶级小节标题 → 新报表起点
 # ──────────────────────────────────────────────────────────────────────────────
