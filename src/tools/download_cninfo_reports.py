@@ -267,7 +267,7 @@ class CNInfoReportDownloader:
                 resp = self.session.post(url, data=data, headers=self.headers, timeout=15)
                 resp.raise_for_status()
                 result = resp.json()
-                announcements = result.get('announcements', []) or []
+                announcements = result.get('announcements') or [] or []
             except Exception as e:
                 logger.error(f"查询 {year} 年 {period} 报告失败: {e}")
                 print(f"查询 {year} 年 {period} 报告失败: {e}")
@@ -378,6 +378,8 @@ class CNInfoReportDownloader:
             [{'year': int, 'title': str, 'adjunctUrl': str,
               'announcementTime': int(ms epoch)}]
         """
+        if not years:
+            return []
         stock_info = self.get_stock_info_by_code_or_name(stock_code)
         if not stock_info:
             return []
@@ -398,7 +400,7 @@ class CNInfoReportDownloader:
         try:
             resp = self.session.post(url, data=data, headers=self.headers, timeout=15)
             resp.raise_for_status()
-            announcements = resp.json().get('announcements', [])
+            announcements = resp.json().get('announcements') or []
         except Exception as exc:
             logger.error("查询权益分派公告失败: %s", exc)
             return []
@@ -426,8 +428,8 @@ class CNInfoReportDownloader:
             # 公告撞 dedup 键,把真数据顶掉(实测 002236 的 2021 年)。
             if not _is_distribution_announcement(title):
                 continue
-            from datetime import datetime
-            ts = datetime.utcfromtimestamp(ts_ms / 1000.0)
+            from datetime import datetime, timezone
+            ts = datetime.fromtimestamp(ts_ms / 1000.0, timezone.utc)
             title_year, kind = _parse_dividend_announcement_title(title)
             for y in years:
                 if title_year is not None:
@@ -468,7 +470,7 @@ class CNInfoReportDownloader:
         
         # 固定保存路径: 项目根目录/data/{code}/
         project_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-        save_dir = os.path.join(project_root, 'data', stock_info['code'])
+        save_dir = save_dir or os.path.join(project_root, 'data', stock_info['code'])
 
         os.makedirs(save_dir, exist_ok=True)
         logger.info(f"保存目录: {save_dir}")
@@ -510,73 +512,6 @@ class CNInfoReportDownloader:
         logger.info(f"\n下载完成: 成功 {success_count}/{len(reports)}")
         print(f"\n下载完成: 成功 {success_count}/{len(reports)}")
         return True
-
-
-def query_dividend_announcements(
-    self, stock_code: str, years: list[int],
-) -> list[dict]:
-    """查询权益分派公告(巨潮搜 "权益分派" 关键词)。
-
-    Returns:
-        [{'year': int, 'title': str, 'adjunctUrl': str,
-          'announcementTime': int(ms epoch)}]
-    """
-    stock_info = self.get_stock_info_by_code_or_name(stock_code)
-    if not stock_info:
-        return []
-    org_id = stock_info['orgId']
-    plate = stock_info['plate']
-    column = stock_info['column']
-
-    url = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
-    se_date = f"{min(years)}-01-01~{max(years)+1}-12-31"
-    data = {
-        'pageNum': '1', 'pageSize': '50', 'tabName': 'fulltext',
-        'stock': f'{stock_code},{org_id}', 'seDate': se_date,
-        'column': column, 'category': '',
-        'searchkey': '权益分派',
-        'isHLtitle': 'true', 'sortName': 'time', 'sortType': 'desc',
-        'plate': plate, 'secid': '',
-    }
-    try:
-        resp = self.session.post(url, data=data, headers=self.headers, timeout=15)
-        resp.raise_for_status()
-        announcements = resp.json().get('announcements', [])
-    except Exception as exc:
-        logger.error("查询权益分派公告失败: %s", exc)
-        return []
-
-    # 按 year 提取(用 announceTime 推断: 通常权益分派实施公告在次年 5-7 月发布,
-    # 所以 2023 年 5 月发布的对应 2022 年度权益分派 → 归到 year-1)
-    out = []
-    for ann in announcements:
-        title = ann.get('announcementTitle', '')
-        adj = ann.get('adjunctUrl', '')
-        ts_ms = ann.get('announcementTime', 0)
-        if not adj or not ts_ms:
-            continue
-        # 只保留真正的分红实施公告(辅助公告会撞 dedup 键顶掉真数据)。
-        # 详见 CNInfoReportDownloader.query_dividend_announcements 的说明。
-        if not _is_distribution_announcement(title):
-            continue
-        from datetime import datetime
-        ts = datetime.utcfromtimestamp(ts_ms / 1000.0)
-        # 按**分配年度**归年(标题里的年份),读不出才回退到发布年 - 1。
-        # 详见 CNInfoReportDownloader.query_dividend_announcements 的说明。
-        title_year, kind = _parse_dividend_announcement_title(title)
-        for y in years:
-            if title_year is not None:
-                if title_year != y:
-                    continue
-            elif ts.year - 1 != y:
-                continue
-            out.append({
-                'year': y, 'title': title, 'adjunctUrl': adj,
-                'announcementTime': ts_ms, 'time_str': ts.isoformat(),
-                'dividend_kind': kind,
-            })
-            break
-    return out
 
 
 def _extract_dividend_total(text: str) -> float | None:
