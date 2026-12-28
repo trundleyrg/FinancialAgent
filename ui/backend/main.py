@@ -55,6 +55,17 @@ async def health_check():
     return {"status": "healthy"}
 
 
+def _excel_path(filename: str):
+    if not filename.lower().endswith(".xlsx"):
+        return None
+    root = EXCEL_DIR.parent
+    for folder in (EXCEL_DIR, root, *root.glob("pdf_service_*")):
+        path = folder / filename
+        if not folder.is_symlink() and not path.is_symlink() and path.is_file():
+            return path
+    return None
+
+
 # 文件下载路由
 @app.get("/api/files/{filename}")
 async def download_file(filename: str):
@@ -65,12 +76,7 @@ async def download_file(filename: str):
     filename = filename.replace("..", "").replace("/", "").replace("\\", "")
 
     # 搜索文件
-    file_path = None
-    for search_dir in [UPLOAD_DIR, EXCEL_DIR, Path("./data/temp")]:
-        potential_path = search_dir / filename
-        if potential_path.exists():
-            file_path = potential_path
-            break
+    file_path = _excel_path(filename)
 
     if not file_path or not file_path.exists():
         raise HTTPException(status_code=404, detail="文件不存在或已过期")
@@ -89,12 +95,7 @@ async def delete_file(filename: str):
     """
     filename = filename.replace("..", "").replace("/", "").replace("\\", "")
 
-    file_path = None
-    for search_dir in [UPLOAD_DIR, EXCEL_DIR, Path("./data/temp")]:
-        potential_path = search_dir / filename
-        if potential_path.exists():
-            file_path = potential_path
-            break
+    file_path = _excel_path(filename)
 
     if file_path and file_path.exists():
         try:

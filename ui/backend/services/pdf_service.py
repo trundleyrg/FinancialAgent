@@ -30,6 +30,9 @@ class TableData:
     column_units: Dict[int, str]
 
 
+from ui.backend.core.config import EXCEL_DIR
+
+
 class PDFService:
     """PDF处理服务（支持异步和资源清理）"""
 
@@ -43,7 +46,7 @@ class PDFService:
 
     def _create_temp_dir(self) -> Path:
         """创建临时目录并记录"""
-        temp_base_dir = Path("./data/temp").resolve()
+        temp_base_dir = EXCEL_DIR.parent
         temp_base_dir.mkdir(parents=True, exist_ok=True)
         temp_dir = temp_base_dir / f"pdf_service_{uuid.uuid4().hex[:8]}"
         temp_dir.mkdir(parents=True, exist_ok=True)
@@ -77,7 +80,7 @@ class PDFService:
         """保存表格为Excel文件"""
         df = self._table_to_dataframe(table_data)
         safe_name = table_name.replace("/", "_").replace("\\", "_").replace(":", "_")
-        file_path = temp_dir / f"{safe_name}.xlsx"
+        file_path = temp_dir / f"{temp_dir.name}_{safe_name}.xlsx"
 
         with pd.ExcelWriter(file_path, engine='openpyxl') as writer:
             df.to_excel(writer, sheet_name=table_name[:31], index=False)
