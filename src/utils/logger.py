@@ -2,14 +2,21 @@
 日志管理
 """
 import logging
-import os
-from pathlib import Path
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+from src.config import (
+    DEFAULT_CHAPTER_LOG_MAX_BYTES,
+    DEFAULT_LOG_BACKUP_COUNT,
+    DEFAULT_LOG_DIR,
+    DEFAULT_LOG_MAX_BYTES,
+)
+
 
 class LoggerManager:
-    def __init__(self, log_dir: str = "logs"):
+    def __init__(self, log_dir: str | Path = DEFAULT_LOG_DIR):
         self.log_dir = Path(log_dir)
-        self.log_dir.mkdir(exist_ok=True)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
         
         # 基础格式：时间 - 模块名 - 级别 - 消息
         self.formatter = logging.Formatter(
@@ -20,8 +27,8 @@ class LoggerManager:
         self, 
         name: str, 
         log_file: str, 
-        max_bytes: int = 10 * 1024 * 1024,  # 默认 10MB
-        backup_count: int = 5              # 默认保留 5 个旧文件
+        max_bytes: int = DEFAULT_LOG_MAX_BYTES,
+        backup_count: int = DEFAULT_LOG_BACKUP_COUNT,
     ) -> logging.Logger:
         """
         获取一个支持日志轮转的特定 logger。
@@ -34,6 +41,7 @@ class LoggerManager:
         
         if not logger.handlers:
             logger.setLevel(logging.INFO)
+            logger.propagate = False
             
             # 1. 轮转文件处理器
             rotating_handler = RotatingFileHandler(
@@ -58,7 +66,9 @@ manager = LoggerManager()
 # --- 预定义各个模块的 Logger ---
 
 chapter_logger = manager.get_logger(
-    "PDFChapterExtractor", "pdf_chapter_extractor.log", max_bytes=20*1024*1024
+    "PDFChapterExtractor",
+    "pdf_chapter_extractor.log",
+    max_bytes=DEFAULT_CHAPTER_LOG_MAX_BYTES,
 )
 
 # Agent 节点日志：记录状态流转，10MB 轮转
