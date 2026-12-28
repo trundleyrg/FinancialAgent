@@ -176,7 +176,7 @@ def save_snapshot(snap: Dict[str, Any]) -> int:
 
     if existing:
         row_id = existing[0]
-        sets = ", ".join([f"{name}=?" for name, _ in fields]) + ", created_at=CURRENT_TIMESTAMP"
+        sets = ", ".join([f"{name}=?" for name, _ in fields]) + ", updated_at=CURRENT_TIMESTAMP"
         params = [v for _, v in fields] + [row_id]
         conn.execute(
             f"UPDATE stock_market_snapshot SET {sets} WHERE id=?",
@@ -208,7 +208,7 @@ def fetch_and_save(stock_code: str) -> Optional[int]:
 
 
 def load_latest_snapshot(stock_code: str) -> Optional[Dict[str, Any]]:
-    """读 stock_code 最近一次写入的快照（按 created_at DESC）。
+    """读 stock_code 最近一次写入的快照（按 updated_at DESC）。
 
     供 skill 在 akshare 挂掉时 fallback 用。
     """
@@ -217,10 +217,10 @@ def load_latest_snapshot(stock_code: str) -> Optional[Dict[str, Any]]:
     rows = conn.execute(
         """
         SELECT stock_code, snapshot_date, close_price, pe_ratio,
-               pb_ratio, total_market_cap, source, created_at
+               pb_ratio, total_market_cap, source, created_at, updated_at
         FROM stock_market_snapshot
         WHERE stock_code=?
-        ORDER BY created_at DESC, snapshot_date DESC
+        ORDER BY updated_at DESC, snapshot_date DESC
         LIMIT 1
         """,
         [_normalize_code(stock_code)],
@@ -237,4 +237,5 @@ def load_latest_snapshot(stock_code: str) -> Optional[Dict[str, Any]]:
         "total_market_cap": r[5],
         "source": r[6],
         "created_at": str(r[7]) if r[7] else None,
+        "updated_at": str(r[8]) if r[8] else None,
     }
