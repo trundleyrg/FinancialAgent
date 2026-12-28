@@ -1199,18 +1199,16 @@ def parse_chinese_unit_to_factor(unit_str: str) -> float:
 
     u = str(unit_str).strip().replace(' ', '').replace('人民币', '')
 
-    # 按长度从长到短匹配，避免 "百万元" 优先于 "千元"
-    # 亿元 / 亿元
+    # 按长度从长到短匹配，避免 "千元" 误命中 "千万元"、"万元" 误命中 "百万元"
     if '亿元' in u or u == '亿':
         return 100_000_000.0
-    # 百万元
-    if '百万元' in u:
+    if '千万元' in u or u == '千万':
+        return 10_000_000.0
+    if '百万元' in u or u == '百万':
         return 1_000_000.0
-    # 万元 / 万
     if '万元' in u or u == '万':
         return 10_000.0
-    # 千元
-    if '千元' in u:
+    if '千元' in u or u == '千':
         return 1_000.0
     # 元（兜底）
     return 1.0
