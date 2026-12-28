@@ -175,7 +175,7 @@ PRODUCT_CYCLE_DRIVERS: Dict[str, Dict[str, str]] = {
     "造纸": {"driver": "纸价 + 纸浆成本", "chain": "下游制品", "note": "看浆价差与需求"},
     # ── 农业 ──
     "生猪": {
-        "driver": "生猪价格 + 、能繁母猪存栏",
+        "driver": "生猪价格 + 能繁母猪存栏",
         "chain": "下游制品",
         "note": "看产能去化节奏与完全成本",
     },
@@ -249,6 +249,10 @@ def _latest_only(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [s for s in segments if s.get("report_date") == latest]
 
 
+def _percentage(value: float) -> float:
+    return round(value * 100 if abs(value) <= 1 else value, 2)
+
+
 def _segment_view(seg: Dict[str, Any]) -> Dict[str, Any]:
     """一条主营构成 → 紧凑 dict(比例转百分比,便于阅读)。"""
     out: Dict[str, Any] = {
@@ -257,11 +261,11 @@ def _segment_view(seg: Dict[str, Any]) -> Dict[str, Any]:
         "报告期": str(seg.get("report_date") or ""),
     }
     if seg.get("revenue_ratio") is not None:
-        out["收入占比(%)"] = round(seg["revenue_ratio"] * 100, 2)
+        out["收入占比(%)"] = _percentage(seg["revenue_ratio"])
     if seg.get("profit_ratio") is not None:
-        out["利润占比(%)"] = round(seg["profit_ratio"] * 100, 2)
+        out["利润占比(%)"] = _percentage(seg["profit_ratio"])
     if seg.get("gross_margin") is not None:
-        out["毛利率(%)"] = round(seg["gross_margin"] * 100, 2)
+        out["毛利率(%)"] = _percentage(seg["gross_margin"])
     if seg.get("revenue") is not None:
         out["主营收入(亿元)"] = round(seg["revenue"] / 1e8, 2)
     driver = match_cycle_driver(seg.get("item_name"))
@@ -318,13 +322,10 @@ def build_business_context(
         if not profile and not segments:
             result = refresh_company_business(stock_code)
             if result.get("fetched"):
-                profile = load_company_profile(stock_code)
-                segments = load_business_segments(stock_code, latest_only=True)
+                profile = result.get("profile") or load_company_profile(stock_code)
+                segments = result.get("segments") or load_business_segments(stock_code, latest_only=True)
             else:
                 notes.append("联网抓取公司业务信息失败,且本地无缓存")
-
-    if profile is None and segments:
-        profile = load_company_profile(stock_code)
 
     # 统一按最新一期过滤(联网抓的是多期,读库可能也是)
     segments = _latest_only(segments)
@@ -368,7 +369,7 @@ def build_business_context(
         drivers.append({
             "产品": seg.get("item_name"),
             "收入占比(%)": (
-                round(seg["revenue_ratio"] * 100, 2)
+                _percentage(seg["revenue_ratio"])
                 if seg.get("revenue_ratio") is not None else None
             ),
             "价格驱动变量": info["driver"],
