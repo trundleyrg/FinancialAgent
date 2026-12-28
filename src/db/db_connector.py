@@ -71,12 +71,7 @@ from src.utils.logger import db_logger
 # 加载环境变量
 load_dotenv()
 
-
-class DuckDBModelAdapter:
-    """
-    DuckDB模型适配器
-    将Peewee模型操作转换为DuckDB SQL操作
-    """
+_db_lock = threading.Lock()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
