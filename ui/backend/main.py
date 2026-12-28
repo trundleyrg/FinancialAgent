@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from ui.backend.api import pdf, database
-from ui.backend.core.config import UPLOAD_DIR, EXCEL_DIR, API_HOST, API_PORT
+from ui.backend.core.config import ALLOWED_ORIGINS, UPLOAD_DIR, EXCEL_DIR, API_HOST, API_PORT
 
 # 创建FastAPI应用
 app = FastAPI(
@@ -22,7 +22,8 @@ app = FastAPI(
 # CORS配置（允许前端跨域访问）
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 生产环境应限制为具体域名
+    allow_origins=[origin.strip() for origin in ALLOWED_ORIGINS.split(",")
+                   if origin.strip() not in ("", "*")],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
