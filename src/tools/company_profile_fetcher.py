@@ -212,7 +212,12 @@ def fetch_business_segments(stock_code: str) -> List[Dict[str, Any]]:
     for _, row in df.iterrows():
         rd = row.get("报告日期")
         if isinstance(rd, str):
-            rd = None
+            try:
+                rd = datetime.fromisoformat(rd.strip().replace("/", "-")).date()
+            except ValueError:
+                continue
+        elif isinstance(rd, datetime):
+            rd = rd.date()
         item = {
             "stock_code": code,
             "report_date": rd if isinstance(rd, date) else None,
