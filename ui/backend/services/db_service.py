@@ -14,8 +14,8 @@ class DatabaseService:
     - 内部查询全部走 ReportRepository / StatementRepository
     """
 
-    _companies_cache: Optional[List[Dict[str, str]]] = None
-    _years_cache: Optional[List[Dict[str, int]]] = None
+    _companies_cache: Dict[str, List[Dict[str, str]]] = {}
+    _years_cache: Dict[str, List[Dict[str, int]]] = {}
 
     _TABLE_MAP: Dict[str, str] = {
         "consolidated_balance_sheet":        "balance_sheet",
@@ -41,13 +41,13 @@ class DatabaseService:
     # ----- 缓存 -----
     @classmethod
     def invalidate_cache(cls) -> None:
-        cls._companies_cache = None
-        cls._years_cache = None
+        cls._companies_cache.clear()
+        cls._years_cache.clear()
 
     # ----- 聚合 -----
     def get_all_companies(self, use_cache: bool = True) -> List[Dict[str, str]]:
-        if use_cache and self._companies_cache is not None:
-            return self._companies_cache
+        if use_cache and self._companies_cache.get(self.db_type) is not None:
+            return self._companies_cache.get(self.db_type)
         try:
             companies = self._reports.list_companies()
             result = [
@@ -57,26 +57,26 @@ class DatabaseService:
                 }
                 for c in companies
             ]
-            self._companies_cache = result
+            self._companies_cache[self.db_type] = result
             return result
         except Exception as e:
             ui_logger.error(f"获取公司列表失败: {e}")
-            return self._companies_cache or []
+            return self._companies_cache.get(self.db_type) or []
 
     def get_all_years(self, use_cache: bool = True) -> List[Dict[str, int]]:
-        if use_cache and self._years_cache is not None:
-            return self._years_cache
+        if use_cache and self._years_cache.get(self.db_type) is not None:
+            return self._years_cache.get(self.db_type)
         try:
             years = self._reports.list_all_years()
             result = [
                 {"label": str(y), "value": y}
                 for y in sorted(years, reverse=True)
             ]
-            self._years_cache = result
+            self._years_cache[self.db_type] = result
             return result
         except Exception as e:
             ui_logger.error(f"获取年份列表失败: {e}")
-            return self._years_cache or []
+            return self._years_cache.get(self.db_type) or []
 
     # ----- 单报告 -----
     def get_available_periods(self, stock_code: str, year: int) -> List[Dict[str, str]]:
