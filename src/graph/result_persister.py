@@ -464,7 +464,11 @@ def save_analysis_report(
 
 
 if __name__ == "__main__":
-    # 示例用法
-    jsonl_path = "D:/projects/FinancialAgent/data/000423/mmemory/langgraph_trace.jsonl"
+    import sys
+
+    if len(sys.argv) < 2:
+        print("用法: python -m src.graph.result_persister <langgraph_trace.jsonl>")
+        sys.exit(1)
+    jsonl_path = sys.argv[1]
     output_path = save_analysis_report(jsonl_path)
     print(f"分析报告已保存到: {output_path}")
