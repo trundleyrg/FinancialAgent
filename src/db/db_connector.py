@@ -1779,6 +1779,53 @@ def _fill_share_structure_totals_fallback(
     restricted_row = _find_subtotal_row("一、有限售")
     unrestricted_row = _find_subtotal_row("二、无限售")
 
+    # ── 「本次变动后」(期末数)口径 ─────────────────────────────────────────
+    #
+    # 通用 parser 对「股份变动情况表」取的是 row[1] —— 那是**本次变动前**
+    # (期初)列!而 ShareStructure 模型要的是**变动后**的股份情况(见模型注释
+    # 「用于记录股份变动情况表中变动后的最新股份情况」)。
+    #
+    # 实测华能蒙电 600863 的 2021 年报「三、股份总数」行:
+    #   本次变动前 5,808,538,196 | 变动 +718,349,615 | 本次变动后 6,526,887,811
+    # 存了期初数就比期末少 12.4% —— 而下游(目标股息率反推市值、每股分红
+    # 反推总额)要的是**期末**总股本。
+    #
+    # 所以这里按表头定位「本次变动后」列并**覆盖**通用 parser 的值;
+    # 找不到该表头(窄表)时退回原来的「仅在缺失时填」逻辑。
+    def _after_change_col() -> int | None:
+        for row in table_data[:3]:
+            for i, cell in enumerate(row):
+                label = str(cell or "").replace("\n", "").replace(" ", "")
+                if "本次变动后" in label:
+                    return i
+        return None
+
+    after_col = _after_change_col()
+
+    def _find_row(*prefixes: str) -> List[str] | None:
+        for row in table_data:
+            if not row:
+                continue
+            label = str(row[0] or "").replace("\n", "").replace(" ", "")
+            if any(label.startswith(p) for p in prefixes):
+                return row
+        return None
+
+    if after_col is not None:
+        total_row = _find_row("三、股份总数", "股份总数")
+        if total_row and len(total_row) > after_col:
+            v = _parse_num(total_row[after_col])
+            if v is not None and v > 0:
+                model_data["total_shares"] = v
+        for row, field in (
+            (restricted_row, "restricted_shares"),
+            (unrestricted_row, "unrestricted_shares"),
+        ):
+            if row and len(row) > after_col:
+                v = _parse_num(row[after_col])
+                if v is not None and v > 0:
+                    model_data[field] = v
+
     restricted_val: float | None = None
     if restricted_row and model_data.get("restricted_shares") is None:
         v = _last_numeric_value(restricted_row)
@@ -1921,6 +1968,8 @@ def save_tables_to_db(main_tables: Dict[str, Any], company_name: str, pdf_path:s
             )
             continue
 
+        # 保留原始表格数据供 ShareStructure 兜底使用，避免 period 列过滤移走目标列
+        raw_table_data = table_obj.table_data
         # 根据报告期间和年份过滤表格列
         table_obj = filter_table_by_period(table_obj, report_period, report_year)
 
@@ -1950,7 +1999,7 @@ def save_tables_to_db(main_tables: Dict[str, Any], company_name: str, pdf_path:s
             # 走兜底仍能从子项求和得到 total_shares。
             if model_class is ShareStructure:
                 _fill_share_structure_totals_fallback(
-                    model_data, table_obj.table_data,
+                    model_data, raw_table_data,
                 )
 
             if not model_data:
@@ -1958,7 +2007,7 @@ def save_tables_to_db(main_tables: Dict[str, Any], company_name: str, pdf_path:s
                 continue
 
             for invalid_field in PARENT_INVALID_FIELDS.get(model_class, ()):
-                if model_data.get(invalid_field):
+                if invalid_field in model_data:
                     db_logger.warning(
                         "save_tables_to_db: %s 不应在母公司报表中出现，丢弃 %s=%s",
                         normalized_name,
