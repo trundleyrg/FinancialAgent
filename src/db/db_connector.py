@@ -174,6 +174,10 @@ class DuckDBModelAdapter:
             新行的 id(int)。出错抛出。
         """
         table_name = model_class._meta.table_name
+        valid_columns = set(model_class._meta.fields.keys())
+        for col in data.keys():
+            if col not in valid_columns:
+                raise ValueError(f"未知列名: {col}")
         _auto_fill_timestamps_on_insert(model_class, data)
         columns = list(data.keys())
         placeholders = ['?'] * len(columns)
@@ -215,10 +219,13 @@ class DuckDBModelAdapter:
             columns = [desc[0] for desc in cur.description]
             return [dict(zip(columns, row)) for row in result]
         
+        valid_columns = set(model_class._meta.fields.keys())
         conditions = []
         values = []
         for key, value in kwargs.items():
-            conditions.append(f"{key} = ?")
+            if key not in valid_columns:
+                raise ValueError(f"未知列名: {key}")
+            conditions.append(f"{model_class._meta.fields[key].column_name} = ?")
             values.append(value)
         
         sql = f"SELECT * FROM {table_name} WHERE {' AND '.join(conditions)}"
@@ -238,12 +245,15 @@ class DuckDBModelAdapter:
         if not kwargs:
             return False
 
+        valid_columns = set(model_class._meta.fields.keys())
         # 自动维护 updated_at:把 kwargs 当作 updates dict
         kwargs = _auto_fill_timestamps_on_update(model_class, dict(kwargs))
 
         set_clauses = []
         values = []
         for key, value in kwargs.items():
+            if key not in valid_columns:
+                raise ValueError(f"未知列名: {key}")
             set_clauses.append(f"{key} = ?")
             values.append(value)
         values.append(record_id)
@@ -801,21 +811,15 @@ class DatabaseConnector:
         Returns:
             新行的 id(int)。出错抛出。
         """
+        valid_columns = set(model_class._meta.fields.keys())
+        for col in data.keys():
+            if col not in valid_columns:
+                raise ValueError(f"未知列名: {col}")
         _auto_fill_timestamps_on_insert(model_class, data)
-        table_name = model_class._meta.table_name
-        columns = list(data.keys())
-        placeholders = ['?'] * len(columns)
-        sql = (
-            f"INSERT INTO {table_name} ({', '.join(columns)}) "
-            f"VALUES ({', '.join(placeholders)}) RETURNING id"
-        )
-        cur = self._duckdb_conn.execute(sql, list(data.values()))
-        row = cur.fetchone()
-        if row is None:
-            raise RuntimeError(
-                f"insert {table_name}: RETURNING 无结果"
-            )
-        return int(row[0])
+        if self.database_type == "duckdb":
+            return self._duckdb_adapter.insert(model_class, data)
+        instance = model_class.create(**data)
+        return int(instance.id)
 
     def get_by_id(self, table_name: str, record_id: int) -> Optional[Model]:
         """
@@ -923,6 +927,10 @@ class DatabaseConnector:
         for k in kwargs.keys():
             if k not in valid_columns:
                 raise ValueError(f"未知列名: {k}")
+
+        for k in updates.keys():
+            if k not in valid_columns:
+                raise ValueError(f"未知更新列名: {k}")
 
         if self.database_type == "duckdb":
             return self._duckdb_adapter.update_records(
