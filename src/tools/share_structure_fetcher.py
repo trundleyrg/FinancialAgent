@@ -60,7 +60,7 @@ def _from_akshare_spot(stock_code: str) -> Optional[Dict[str, Any]]:
         return None
     if df is None or df.empty:
         return None
-    row = df[df["代码"] == stock_code]
+    row = df[df["代码"].astype(str).str.zfill(6) == stock_code.zfill(6)]
     if row.empty:
         return None
     r = row.iloc[0]
@@ -368,7 +368,10 @@ def fetch_and_persist(
         return False
 
     db = get_db()
-    company_name = data.get("company_name") or stock_code
+    company_name = data.get("company_name")
+    if not company_name:
+        reports = db.filter_records("financial_reports", stock_code=stock_code)
+        company_name = next((r.company_name for r in reports if r.company_name), "")
     # 先删旧的 (stock_code, year, period)
     db._duckdb_conn.execute(
         """
