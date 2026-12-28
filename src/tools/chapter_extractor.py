@@ -1326,8 +1326,12 @@ class PDFChapterExtractor:
         self.engine.close()
 
 if __name__ == "__main__":
-    pdf_path = "./data/000423/东阿阿胶_000423_2018.pdf"
-    # pdf_path = "./data/000423/东阿阿胶_000423_2017.pdf"
-    parser = PDFChapterExtractor(pdf_path)
-    parser.extract_main_tables()
+    import argparse
 
+    cli = argparse.ArgumentParser()
+    cli.add_argument("pdf_path")
+    parser = PDFChapterExtractor(cli.parse_args().pdf_path)
+    try:
+        parser.extract_main_tables()
+    finally:
+        parser.close()
