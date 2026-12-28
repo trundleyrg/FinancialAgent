@@ -16,7 +16,7 @@
 
     profile = fetch_company_profile("000933")      # 联网抓,含三源容错
     save_company_profile(profile)                   # 落库
-    ctx = load_business_context("000933")           # 读库(没数据则先抓)
+    ctx = load_business_segments("000933")          # 读库
 """
 from __future__ import annotations
 
