@@ -56,12 +56,15 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
     logger.info("开始总结分析: %s (%s)", company_name, stock_code)
 
     try:
-        # 1. 拼装 prompt（SKILL.md 指令 + 三方面分析结果）
+        # 1. 拼装 prompt（通过占位符注入，避免 JSON 花括号被当成模板变量）
         system_msg = (
             _INSTRUCTION
-            + "\n\n## 周期股分析结果\n" + json.dumps(cyclical_analysis or {}, ensure_ascii=False, indent=2)
-            + "\n\n## 红利股分析结果\n" + json.dumps(dividend_analysis or {}, ensure_ascii=False, indent=2)
-            + "\n\n## 基本面分析结果\n" + json.dumps(fundamental_analysis or {}, ensure_ascii=False, indent=2)
+            + "\n\n## 周期股分析结果\n"
+            + json.dumps(cyclical_analysis or {}, ensure_ascii=False, indent=2, default=str)
+            + "\n\n## 红利股分析结果\n"
+            + json.dumps(dividend_analysis or {}, ensure_ascii=False, indent=2, default=str)
+            + "\n\n## 基本面分析结果\n"
+            + json.dumps(fundamental_analysis or {}, ensure_ascii=False, indent=2, default=str)
         )
         user_msg = _USER_PROMPT.format(
             company_name=company_name or "未知",
@@ -72,10 +75,10 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
 
         # 2. 调用 LLM（JSON 输出）
         chain = (
-            ChatPromptTemplate.from_messages([("system", system_msg), ("user", user_msg)])
+            ChatPromptTemplate.from_messages([("system", "{system}"), ("user", "{user}")])
             | llm | JsonOutputParser()
         )
-        result = chain.invoke({})
+        result = chain.invoke({"system": system_msg, "user": user_msg})
 
         # 3. 注入时间戳（与原 summary_agent 行为一致）
         result["analysis_timestamp"] = datetime.now().isoformat()

@@ -118,11 +118,13 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             },
         }
 
-        # 4. 拼装 prompt（SKILL.md 指令 + 财务数据 + 分析指标）
+        # 4. 拼装 prompt（通过占位符注入，避免 JSON 花括号被当成模板变量）
         system_msg = (
             _INSTRUCTION
-            + "\n\n## 财务数据\n" + json.dumps(financial_data, ensure_ascii=False, indent=2)
-            + "\n\n## 分析指标\n" + json.dumps(analysis_metrics, ensure_ascii=False, indent=2)
+            + "\n\n## 财务数据\n"
+            + json.dumps(financial_data, ensure_ascii=False, indent=2, default=str)
+            + "\n\n## 分析指标\n"
+            + json.dumps(analysis_metrics, ensure_ascii=False, indent=2, default=str)
         )
         user_msg = _USER_PROMPT.format(
             company_name=company_name,
@@ -133,10 +135,10 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
 
         # 5. 调用 LLM（JSON 输出）
         chain = (
-            ChatPromptTemplate.from_messages([("system", system_msg), ("user", user_msg)])
+            ChatPromptTemplate.from_messages([("system", "{system}"), ("user", "{user}")])
             | llm | JsonOutputParser()
         )
-        result = chain.invoke({})
+        result = chain.invoke({"system": system_msg, "user": user_msg})
 
         logger.info(
             "基本面分析完成: %s, 评级: %s",
