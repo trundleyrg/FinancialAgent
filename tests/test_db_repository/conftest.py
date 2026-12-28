@@ -40,7 +40,7 @@ class FakeConnector:
                 out.append(dict(r) if isinstance(r, dict) else r)
         return out
 
-    def insert_record(self, table_name: str, record: Dict[str, Any]) -> int:
+    def insert_record(self, table_name: str, **record: Any) -> int:
         rows = self.data.setdefault(table_name, [])
         record = dict(record)  # 不要污染 seed 数据
         if "id" not in record:
