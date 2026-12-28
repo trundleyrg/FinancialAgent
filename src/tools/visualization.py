@@ -249,7 +249,7 @@ def plot_multi_series_trend(
         title: 整图标题(single/twinx 用 ax.set_title,subplot 用 fig.suptitle)。
         output_path: 写入 PNG 的路径;父目录不存在会自动创建。
         figsize: (width, height) 英寸;subplot 模式按面板数纵向叠加。
-        value_formatter: 预留参数(当前未挂到画图路径上)。
+        value_formatter: 格式化每个子图的纵轴刻度。
         layout: "auto"(1→single / 2→twinx / 3+→subplot)或显式覆盖。
         metric_explanations: {metric 显示名: 解释文本(计算公式/定义)},
             渲染到图片下方居中多行;None 或空 dict 不渲染。
@@ -284,6 +284,9 @@ def plot_multi_series_trend(
             series_labels=series_labels, figsize_per_panel=fig_size,
         )
 
+    if value_formatter is not None:
+        for axis in fig.axes:
+            axis.yaxis.set_major_formatter(lambda value, pos: value_formatter(value))
     fig.tight_layout()
     _draw_metric_explanations(fig, metric_explanations)
     fig.savefig(output_path, dpi=150, bbox_inches="tight")
