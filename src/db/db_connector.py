@@ -2108,12 +2108,14 @@ def export_tables_to_excel(company_name: str, report_year: int, report_period: s
                 db_logger.debug(f"未找到 {table_type} 的记录")
                 continue
 
-            # 获取记录数据
+            # 获取记录数据（拷贝 dict，避免原地修改 Peewee 实例内部状态）
             record = records[0]
-            if hasattr(record, '__dict__'):
-                record_data = record.__dict__
-            elif hasattr(record, '_data'):
-                record_data = record._data
+            if hasattr(record, '__data__') and isinstance(record.__data__, dict):
+                record_data = dict(record.__data__)
+            elif hasattr(record, '_data') and isinstance(record._data, dict):
+                record_data = dict(record._data)
+            elif hasattr(record, '__dict__'):
+                record_data = dict(record.__dict__)
             else:
                 record_data = dict(record) if isinstance(record, dict) else {}
 
