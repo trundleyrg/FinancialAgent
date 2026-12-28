@@ -19,6 +19,10 @@ from __future__ import annotations
 from typing import Any, Dict
 
 
+def _first_present(*values):
+    return next((value for value in values if value is not None), None)
+
+
 def build_multi_year_summary(
     multi_year_raw: Dict[str, Any],
 ) -> Dict[str, Dict[str, Any]]:
@@ -39,13 +43,10 @@ def build_multi_year_summary(
         summary[y] = {
             "report_period": stmts.get("report_period") or "FY",
             "operating_revenue": inc.get("operating_revenue"),
-            "net_profit": inc.get("net_profit_attributable_to_parent")
-                or inc.get("net_profit")
-                or inc.get("total_profit"),
+            "net_profit": _first_present(inc.get("net_profit_attributable_to_parent"), inc.get("net_profit"), inc.get("total_profit")),
             "net_profit_total": inc.get("net_profit"),
             "net_cash_from_operations":
-                cf.get("net_cash_from_operations")
-                or cf.get("operating_cash_flow"),
+                _first_present(cf.get("net_cash_from_operations"), cf.get("operating_cash_flow")),
             "cash_for_dividend_and_interest":
                 cf.get("cash_for_dividend_and_interest"),
             "total_assets": bs.get("total_assets"),
@@ -60,8 +61,7 @@ def build_multi_year_summary(
             "net_cash_from_financing": cf.get("net_cash_from_financing"),
             # 偿债:归母权益(ROE 分母)、总负债、货币资金
             "total_equity_parent": (
-                bs.get("total_equity_attributable_to_parent_company")
-                or bs.get("total_owners_equity")
+                _first_present(bs.get("total_equity_attributable_to_parent_company"), bs.get("total_owners_equity"))
             ),
             "total_liabilities": bs.get("total_liabilities"),
             "monetary_funds": bs.get("monetary_funds"),
