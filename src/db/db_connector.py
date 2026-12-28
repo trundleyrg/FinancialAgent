@@ -67,6 +67,7 @@ from src.db.models import (
     CompanyProfile, CompanyBusinessSegment,
 )
 from src.utils.logger import db_logger
+import threading
 
 # 加载环境变量
 load_dotenv()
@@ -488,12 +489,14 @@ class DatabaseConnector:
             ConsolidatedCashFlowStatement, ParentCompanyCashFlowStatement,
             ShareStructure, CapitalChangeEvent,
             SkillAnalysisResult, StockMarketSnapshot,
-            StockDailyPrice,
+            StockDailyPrice, QuarterlyFinancialMetrics,
             CompanyProfile, CompanyBusinessSegment,
         ]
 
         def _wrap_save(model_class):
-            """给 model_class 包装一个自动维护时间戳的 save 方法。"""
+            """给 model_class 包装一个自动维护时间戳的 save 方法（幂等防叠包）。"""
+            if getattr(model_class.save, "_auto_timestamp_wrapped", False):
+                return
             original_save = model_class.save
 
             def _auto_timestamp_save(self, *args, **kwargs):
@@ -516,6 +519,7 @@ class DatabaseConnector:
                     setattr(self, "updated_at", now)
                 return original_save(self, *args, **kwargs)
 
+            _auto_timestamp_save._auto_timestamp_wrapped = True
             model_class.save = _auto_timestamp_save
 
         for cls in sender_classes:
@@ -1113,9 +1117,15 @@ class DatabaseConnector:
 
     def close(self):
         """关闭数据库连接"""
+        global _db_connector
         if self.database_type == "duckdb" and self._duckdb_conn:
             self._duckdb_conn.close()
+            self._duckdb_conn = None
             db_logger.info("DuckDB连接已关闭")
+        elif self.engine is not None and not self.engine.is_closed():
+            self.engine.close()
+        if _db_connector is self:
+            _db_connector = None
 
     def __enter__(self):
         """上下文管理器入口"""
@@ -1685,11 +1695,13 @@ _db_connector: Optional[DatabaseConnector] = None
 
 
 def get_db(database_type: str = None, database_url: str = None) -> DatabaseConnector:
-    """获取数据库连接器单例"""
+    """获取数据库连接器单例（线程安全）。"""
     global _db_connector
     if _db_connector is None:
-        _db_connector = DatabaseConnector(database_type, database_url)
-        _db_connector.create_tables()
+        with _db_lock:
+            if _db_connector is None:
+                _db_connector = DatabaseConnector(database_type, database_url)
+                _db_connector.create_tables()
     return _db_connector
 
 
