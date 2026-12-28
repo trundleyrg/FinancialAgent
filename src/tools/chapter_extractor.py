@@ -46,6 +46,72 @@ _REPORT_PERIOD_KEYWORDS = (
     ('年度财务报告', 'FY'),
 )
 
+# 章节标题的编号前缀（"1、" "(一)" "第X节" …）—— 拿章节名比对前要先剥掉它。
+#
+# 为什么需要:年报正文里到处是「1、对合并资产负债表的影响」「2、对合并利润表的
+# 影响」这类**会计政策变更说明的小标题**,它们**含有**章节名。只做子串包含匹配
+# 会先命中它们 → 章节起始页被定位到说明页 → 那张报表整张没解析出来
+# (实测军信股份 301109 2023 年报:合并资产负债表与合并利润表都定位到第 127 页,
+# 合并利润表没解析出来 → 该年度在多年分析里整年缺失)。
+_NUM_PREFIX_RE = re.compile(
+    r'^(?:'
+    r'[（(]?[一二三四五六七八九十]+[）)]?[\s、.]*'   # 一、 (一) 一.
+    r'|[0-9]+[\s、.．]*'                            # 1、 1. 1．
+    r'|[（(][0-9一二三四五六七八九十]+[）)][\s、.]*'   # (1) （一）
+    r'|第[一二三四五六七八九十]+[章节部分]\s*'
+    r')'
+)
+
+
+def _strip_section_numbering(title: str) -> str:
+    """剥掉章节标题的编号前缀 → 干净的章节名。
+
+    PDF 文本常把编号拆到上一行(「1、合并资产负债表」被拆成「、合并资产负债表」),
+    所以还要把残留的顿号/逗号等前导符号去掉。
+    """
+    s = _NUM_PREFIX_RE.sub('', (title or "").strip()).strip()
+    return s.lstrip("、,.·,;:：)）]】 　")
+
+
+# 报表章节 → 该报表的**标志性行标签**(用来在表头认不出章节名时认出是哪张表)。
+#
+# 依据是模型里的科目名(与 ORM help_text 一致):资产负债表有「资产总计/负债合计」,
+# 利润表有「营业收入/净利润」,现金流量表有「经营活动产生的现金流量净额」。
+_STATEMENT_ROW_HINTS: Dict[str, Tuple[str, ...]] = {
+    "合并资产负债表": ("资产总计", "负债合计", "流动资产合计", "所有者权益合计"),
+    "母公司资产负债表": ("资产总计", "负债合计", "流动资产合计"),
+    "合并利润表": ("营业收入", "营业总收入", "营业总成本", "净利润"),
+    "母公司利润表": ("营业收入", "营业总收入", "营业总成本", "净利润"),
+    "合并现金流量表": (
+        "经营活动产生的现金流量净额", "投资活动产生的现金流量净额",
+        "筹资活动产生的现金流量净额",
+    ),
+    "母公司现金流量表": (
+        "经营活动产生的现金流量净额", "投资活动产生的现金流量净额",
+    ),
+    "股份变动情况": ("股份总数", "有限售条件股份", "无限售条件流通股份"),
+}
+
+
+def _header_has_section(header_text: str, variants: List[str]) -> bool:
+    """表头里有没有「这个章节」的**标题行**?
+
+    判据要按**行**来,不能对整段表头做子串包含 —— 否则
+    「2、限售股份变动情况」会被当成「股份变动情况」(前者含后者)→
+    挑中限售股变动表 → 列过滤后剩 0 行 → 股份变动情况整张表静默丢失
+    (实测大华股份 002236 的 2021 年报)。
+    """
+    for raw_line in (header_text or "").split("\n"):
+        stripped = _strip_section_numbering(raw_line.strip())
+        if not stripped:
+            continue
+        for v in variants:
+            if stripped == v:
+                return True
+            if stripped.startswith(v) and len(stripped) - len(v) <= 8:
+                return True
+    return False
+
 
 def parse_report_period(text: str) -> Tuple[int, Optional[str]]:
     """从报告文本中解析 (report_year, report_period)。
@@ -79,6 +145,7 @@ def parse_report_period(text: str) -> Tuple[int, Optional[str]]:
 
 class PDFChapterExtractor:
     def __init__(self, pdf_path: str):
+        self.pdf_path = pdf_path
         # 共享页级解析引擎：持有 doc、页级缓存、表格物化
         self.engine = PdfPageEngine(pdf_path)
         self.doc = self.engine.doc  # 兼容历史引用（self.doc 在本类内多处使用）
@@ -186,6 +253,30 @@ class PDFChapterExtractor:
             except FileNotFoundError:
                 chapter_logger.warning("get_company_info: A-share CSV 缺失，跳过本地回退")
 
+        # 文件名兜底:下载器把文件命名成「{简称}_{代码}_{年}{期间}.pdf」
+        # (见 download_cninfo_reports 的 save_pdf),代码就在文件名里。
+        #
+        # 为什么需要:有些 PDF 是「全文」版(如大华股份 002236 的半年报),
+        # 封面只有公司名 + 报告标题,**整份文档里都没有「证券代码」那一行**
+        # → 前面的正文扫描与本地 CSV 回退都拿不到代码 → 入库时 stock_code
+        # 落成空串,数据存进去了却查不出来(实测 002236 的 2025/2026 半年报)。
+        if not company_code:
+            m = re.search(r'_(\d{6})_', os.path.basename(getattr(self, "pdf_path", "") or ""))
+            if m:
+                company_code = m.group(1)
+                chapter_logger.info(
+                    "get_company_info: 从文件名回退得到股票代码 %s (%s)",
+                    company_code, os.path.basename(getattr(self, "pdf_path", "") or ""),
+                )
+
+        # 简称同样能从文件名拿(「{简称}_{代码}_{年}{期间}.pdf」)
+        if not company_short_name:
+            m = re.match(
+                r'(.+?)_\d{6}_\d{4}', os.path.basename(getattr(self, "pdf_path", "") or "")
+            )
+            if m:
+                company_short_name = m.group(1)
+
         return company_name, company_short_name, company_code, year, report_period
 
     
@@ -256,7 +347,7 @@ class PDFChapterExtractor:
         matched_level = None
         for idx, entry in enumerate(self.toc):
             title = entry[1]
-            if any(v in title for v in variants) and (
+            if self._title_is_section(title, variants) and (
                 section_level is None or entry[0] == section_level
             ):
                 start_page = entry[2] - 1
@@ -626,10 +717,13 @@ class PDFChapterExtractor:
                     if fallback_tables:
                         picked = self._pick_best_by_header(fallback_tables, variants)
                         if picked is None:
-                            picked = fallback_tables[0]
+                            # 标题对不上 → 按「像不像财务报表」挑
+                            picked = self._pick_best_statement_table(fallback_tables, section_title)
+                            if picked is None:
+                                picked = fallback_tables[0]
                             chapter_logger.warning(
                                 f"fallback 多表也不匹配 {section_title};"
-                                f"降级用首张, header={picked.header_text!r}",
+                                f"降级挑最像报表的一张, header={picked.header_text!r}",
                             )
                         main_tables[section_title] = picked
                         chapter_logger.info(
@@ -653,11 +747,13 @@ class PDFChapterExtractor:
                     variants = self._section_title_variants(section_title)
                     picked = self._pick_best_by_header(fallback_tables, variants)
                     if picked is None:
-                        # 都没匹配上时降级回首张,但记 warning 便于排查
-                        picked = fallback_tables[0]
+                        # 都没匹配上时按「像不像财务报表」挑一张
+                        picked = self._pick_best_statement_table(fallback_tables, section_title)
+                        if picked is None:
+                            picked = fallback_tables[0]
                         chapter_logger.warning(
-                            f"fallback 多表均不匹配 {section_title};"
-                            f"降级用首张, header={picked.header_text!r}",
+                            f"fallback 多表也不匹配 {section_title};"
+                            f"降级挑最像报表的一张, header={picked.header_text!r}",
                         )
                     main_tables[section_title] = picked
                     chapter_logger.info(
@@ -698,6 +794,30 @@ class PDFChapterExtractor:
         return self._SECTION_TITLE_SYNONYMS.get(section_title, [section_title])
 
     @staticmethod
+    def _title_is_section(title: str, variants: List[str]) -> bool:
+        """TOC 条目的标题**就是这个章节**吗?(而不只是**提到**它)
+
+        判据:剥掉编号前缀("1、" "(一)" "第X节")后与章节名**相等**,
+        或以章节名开头且只剩一个短后缀("（续）" "单位：元")。
+
+        为什么不能只做子串包含:年报正文里有大量「1、对合并资产负债表的影响」
+        「2、对合并利润表的影响」这类**会计政策变更说明的小标题** ——
+        它们含有章节名,子串匹配会先命中,章节起始页就被定位到说明页。
+        实测军信股份 301109 2023 年报:合并资产负债表与合并利润表都被定位到
+        第 127 页(会计政策变更那页)→ 合并利润表整张表没解析出来 →
+        该年度在多年分析里整年缺失。
+        """
+        stripped = _strip_section_numbering(title)
+        if not stripped:
+            return False
+        for v in variants:
+            if stripped == v:
+                return True
+            if stripped.startswith(v) and len(stripped) - len(v) <= 8:
+                return True
+        return False
+
+    @staticmethod
     def _pick_best_by_header(
         tables: List[TableWithHeader], variants: List[str],
     ) -> Optional[TableWithHeader]:
@@ -713,11 +833,60 @@ class PDFChapterExtractor:
         """
         matched = [
             t for t in tables
-            if any(v in (t.header_text or "") for v in variants)
+            if _header_has_section(t.header_text or "", variants)
         ]
         if not matched:
             return None
         return max(matched, key=lambda t: len(t.table_data or []))
+
+    @staticmethod
+    def _pick_best_statement_table(
+        tables: List[TableWithHeader],
+        section_title: str = "",
+    ) -> Optional[TableWithHeader]:
+        """候选里挑「最像这个报表」的那张(标题匹配不上时的降级选择)。
+
+        判据(依次):
+        1. **行标签**与该报表的标志性科目重合度最高的那张 —— 最可靠:
+           资产负债表有「资产总计/负债合计」,利润表有「营业收入/净利润」,
+           现金流量表有「经营活动产生的现金流量净额」;
+        2. 没有可识别特征 → 带货币单位的第一张;
+        3. 都没有 → 第一张(跳过只有表头的碎片)。
+
+        为什么必须有第 1 条:章节标题常落在**上一页的底部**,表本体在下一页,
+        表头上方抓到的文字里**没有**章节名 → 只能靠行标签认表。
+        实测:
+          - 大华股份 002236 的 2026 一季报:第 4 页底部是「1、合并资产负债表」,
+            同页上半部是「二、股东信息」表(单位:股)→ 按「取首张」会挑错;
+          - 华能蒙电 600863 的 2025 年报:母公司利润表(45 行)与
+            合并现金流量表(58 行)同在一个范围里 → 按「行数最多」会挑错。
+        """
+        if not tables:
+            return None
+        hints = _STATEMENT_ROW_HINTS.get(section_title or "")
+        if hints:
+            scored = []
+            for t in tables:
+                labels = [
+                    str(r[0] or "").replace("\n", "").replace(" ", "")
+                    for r in (t.table_data or [])
+                ]
+                score = sum(
+                    1 for h in hints if any(h in lab for lab in labels)
+                )
+                scored.append((score, len(t.table_data or []), t))
+            best = max(scored, key=lambda x: (x[0], x[1]))
+            if best[0] > 0:
+                return best[2]
+        currency = [
+            t for t in tables
+            if re.search(r"单位[:：]\s*(?:人民币)?(?:元|万元|千元|亿元)", t.header_text or "")
+        ]
+        pool = currency or tables
+        for t in pool:
+            if len(t.table_data or []) > 1:
+                return t
+        return pool[0]
 
     def _extract_main_table_by_text_fallback(
         self, section_title: str,
@@ -741,26 +910,33 @@ class PDFChapterExtractor:
         #     → 变体在句中,不是开头 ❌ 排除
         # 这样就不需要限制只看前 N 行(报表章节标题可能出现在页面中部,
         # 因为上一页的审计意见文字会把它挤到第 20+ 行),比固定行数更稳。
-        _NUM_PREFIX_RE = re.compile(
-            r'^(?:'
-            r'[（(]?[一二三四五六七八九十]+[）)]?[\s、.]*'   # 一、 (一) 一.
-            r'|[0-9]+[\s、.．]*'                            # 1、 1. 1．
-            r'|[（(][0-9一二三四五六七八九十]+[）)][\s、.]*'   # (1) （一）
-            r'|第[一二三四五六七八九十]+[章节部分]\s*'
-            r')'
-        )
 
         def _is_heading_line(line: str) -> bool:
-            stripped = _NUM_PREFIX_RE.sub('', line).strip()
+            stripped = _strip_section_numbering(line)
             return any(stripped.startswith(v) for v in variants)
 
+        # 起始页:第一个带章节标题行的页。
+        #
+        # ⚠️ 要排除**会计政策变更的追溯调整表**:它的表名跟真报表一模一样
+        # (「合并利润表」「合并现金流量表」),但列是 项目/影响数/追溯前/追溯后,
+        # 而且出现在正文前部 —— 先命中它就永远够不到真正的报表。
+        # 实测华能蒙电 600863 的 2022 年报:第 73 页就是准则解释15号的调整表,
+        # 真正的合并利润表在 160 页之后。
+        #
+        # 至于「标题行在上一页底部、表本体在下一页」的情况(实测羚锐制药
+        # 600285 的 2021 年报:第 72 页底部是「合并资产负债表」,表在第 73 页),
+        # 由**表级**的行标签打分来兜住(见 _pick_best_statement_table)。
         start_page = None
         for page_idx in range(len(self.doc)):
             text = self.engine.get_page_text(page_idx)
             lines = [l.strip() for l in text.split('\n') if l.strip()]
-            if any(_is_heading_line(l) for l in lines):
-                start_page = page_idx
-                break
+            if not any(_is_heading_line(l) for l in lines):
+                continue
+            flat = re.sub(r"\s+", "", text)
+            if "追溯前" in flat or "影响数" in flat:
+                continue   # 会计政策变更的追溯调整表,不是真报表
+            start_page = page_idx
+            break
         if start_page is None:
             return []
 
@@ -775,7 +951,7 @@ class PDFChapterExtractor:
             text = self.engine.get_page_text(page_idx)
             lines = [l.strip() for l in text.split('\n') if l.strip()][:8]
             for marker in sibling_markers + toc_end_markers:
-                if marker in lines and marker != section_title.replace("合并", "").replace("母公司", ""):
+                if any(marker in line for line in lines) and marker != section_title.replace("合并", "").replace("母公司", ""):
                     end_page = page_idx - 1
                     break
             if end_page != len(self.doc) - 1:
@@ -1020,7 +1196,7 @@ class PDFChapterExtractor:
     ) -> List[Dict]:
         """
         按 TOC 的层级结构提取所有章节内容（文本+表格），保存为 chunk 文档。
-        只提取 level 为 1 的一级章节。
+        按指定层级范围提取章节。
         支持并行处理以加快解析速度。
 
         :param save_md: 是否将每个章节保存为 .md 文件
@@ -1037,14 +1213,14 @@ class PDFChapterExtractor:
         total_pages = len(self.doc)
         pdf_path = self.doc.name
         
-        # 只提取 level 为 1 的 TOC 条目（一级章节）
+        # 筛选所需层级
         filtered_toc = [
             (idx, entry) for idx, entry in enumerate(self.toc)
-            if entry[0] == 1
+            if min_level <= entry[0] <= max_level
         ]
 
         if not filtered_toc:
-            chapter_logger.warning("TOC 中未找到 level 为 1 的一级章节")
+            chapter_logger.warning("TOC 中未找到指定层级")
             return chapters
         
         # 创建输出目录
@@ -1071,7 +1247,7 @@ class PDFChapterExtractor:
                         if chapter:
                             chapters.append(chapter)
                     except Exception as e:
-                        toc_idx, entry = futures[future][0], futures[future][1]
+                        entry = futures[future][2]
                         chapter_logger.error(f"处理章节 '{entry[1]}' 时出错: {e}")
             
             # 按 TOC 顺序排序结果

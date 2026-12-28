@@ -36,3 +36,19 @@ def test_returns_5_tuple_when_csv_missing(monkeypatch):
     assert isinstance(info, tuple)
     assert len(info) == 5
     assert isinstance(info[2], str)
+
+
+def test_code_falls_back_to_filename():
+    """PDF 正文里没有「证券代码」时 → 从文件名拿代码。
+
+    实测大华股份 002236 的**半年报**是「全文」版 PDF:封面只有公司名 +
+    报告标题,整份文档里都没有「证券代码」那一行 → 正文扫描与本地 CSV
+    回退都拿不到代码 → 入库时 stock_code 落成空串,数据存进去却查不出来。
+    下载器的命名规则是「{简称}_{代码}_{年}{期间}.pdf」,代码就在文件名里。
+    """
+    extractor = object.__new__(PDFChapterExtractor)
+    extractor.pdf_path = "data/002236/大华股份_002236_2025H1.pdf"
+    extractor.doc = [type("Page", (), {"get_text": lambda self: "浙江大华技术股份有限公司\n2025 年半年度报告\n"})()]
+    info = extractor.get_company_info()
+    assert info[2] == "002236"
+    assert info[1] == "大华股份"
