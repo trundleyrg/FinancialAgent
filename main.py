@@ -443,6 +443,9 @@ def main():
 
     elif cmd == "parse":
         # python main.py parse data/600285/xxx.pdf
+        if len(sys.argv) < 3:
+            print("用法: python main.py parse <pdf_path>")
+            sys.exit(1)
         path = Path(sys.argv[2])
         parse_pdf_to_db(path)
 
@@ -481,15 +484,18 @@ def main():
 
     elif cmd == "batch":
         # python main.py batch stocks.txt  (file 每行: code year)
+        if len(sys.argv) < 3:
+            print("用法: python main.py batch <stocks_file>")
+            sys.exit(1)
         file = Path(sys.argv[2])
-        for line in file.read_text().splitlines():
+        for line in file.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
             parts = line.split()
             code = parts[0]
-            years = [int(p) for p in parts[1:]] if len(parts) > 1 else [DEFAULT_YEAR]
             try:
+                years = [int(p) for p in parts[1:]] if len(parts) > 1 else [DEFAULT_YEAR]
                 full_pipeline(code, years)
             except Exception as exc:
                 main_logger.error("批量 %s 失败:%s", code, exc)
