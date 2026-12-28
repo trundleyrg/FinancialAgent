@@ -327,7 +327,7 @@ class DuckDBModelAdapter:
 
 
 def _is_lock_conflict(exc: Exception) -> bool:
-    """判断异常是否为 DuckDB 的**并发锁冲突**(而非文件损坏)。
+    """判断异常是否为 DuckDB 的**并发/占用冲突**(而非文件损坏)。
 
     DuckDB 是单写者锁的文件数据库,并发访问时后到的进程会拿到:
 
@@ -338,9 +338,22 @@ def _is_lock_conflict(exc: Exception) -> bool:
     连接异常都当"文件损坏"→ 删库重建,导致任何并发访问都会静默清空
     数据库(实测丢过一整轮 pipeline 写入的财报数据,而 pipeline 仍 exit 0)。
 
-    判据:异常类型是 duckdb.IOException / OSError,且信息里含 lock 相关词。
+    还有第二种「文件完好但打不开」的情形 —— **同一文件被不同配置打开**:
+
+        Connection Error: Can't open a connection to same database file
+        with a different configuration than existing connections
+
+    例如另一个进程正以 read_only 打开它,本进程以读写打开 → 配置冲突。
+    这同样**不是损坏**,同样不能删库(实测:只读探查一次就把库里
+    整个财报/分红数据全部清空)。一并按占用冲突处理。
+
+    判据:异常信息里出现下列任一表述即视为「文件被占」,一律不删库:
+      - 锁相关:conflicting lock / could not set lock / lock is held ...
+      - 配置冲突:different configuration
     """
     msg = str(exc).lower()
+    if "different configuration" in msg:
+        return True   # 同一文件被不同配置(读写 vs 只读)打开 —— 文件完好
     if "lock" not in msg:
         return False
     # 明确提到冲突 / 无法加锁才算锁冲突
@@ -406,31 +419,12 @@ class DatabaseConnector:
         if db_dir and not os.path.exists(db_dir):
             os.makedirs(db_dir, exist_ok=True)
         
-        # 检查文件是否存在且是有效的DuckDB文件
-        if os.path.exists(database_url):
-            try:
-                test_conn = duckdb.connect(database_url)
-                test_conn.execute("SELECT 1")
-                test_conn.close()
-            except Exception as e:
-                # 锁冲突 ≠ 文件损坏 —— 前者文件完好,只是被别的进程占着。
-                # 绝不能在这里删库(会静默清空所有数据)。直接抛出让调用方
-                # 等待/重试,或改用别的 DUCKDB_DB_PATH。
-                if _is_lock_conflict(e):
-                    raise RuntimeError(
-                        f"数据库被其它进程占用(并发锁冲突),未做任何改动: {e}\n"
-                        f"  文件: {database_url}\n"
-                        f"  提示: DuckDB 是单写者锁,请等待其它进程结束后再试,"
-                        f"或用 DUCKDB_DB_PATH 指向另一个库。"
-                    ) from e
-                db_logger.warning(f"数据库文件损坏，正在重新创建: {e}")
-                os.remove(database_url)
-                wal_file = database_url + ".wal"
-                if os.path.exists(wal_file):
-                    os.remove(wal_file)
-        
-        # 创建DuckDB连接
-        self._duckdb_conn = duckdb.connect(database_url)
+        try:
+            self._duckdb_conn = duckdb.connect(database_url)
+        except Exception as exc:
+            if _is_lock_conflict(exc):
+                raise RuntimeError(f"数据库被占用，未修改文件 {database_url}: {exc}") from exc
+            raise
         self._duckdb_adapter = DuckDBModelAdapter(self._duckdb_conn)
 
         # 为Peewee模型初始化一个内存数据库(用于模型定义)

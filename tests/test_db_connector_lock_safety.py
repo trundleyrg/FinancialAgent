@@ -60,29 +60,18 @@ def test_lock_conflict_does_not_delete_database(tmp_path):
     )
 
 
-def test_real_corruption_still_recreates(tmp_path):
-    """真损坏(非锁问题)时:删文件重建 —— 保留原有行为。"""
+def test_open_failure_preserves_database_and_wal(tmp_path):
     from src.db import db_connector as mod
 
-    db_file = tmp_path / "broken.duckdb"
-    db_file.write_bytes(b"garbage-not-duckdb")
-
-    calls = {"n": 0}
-    real_connect = mod.duckdb.connect
-
-    def fake_connect(path, *a, **kw):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            # 第一次:损坏检测用的探测连接
-            raise RuntimeError("IO Error: The file is not a valid DuckDB database")
-        return real_connect(path, *a, **kw)
-
-    with patch.object(mod.duckdb, "connect", side_effect=fake_connect):
-        conn = mod.DatabaseConnector("duckdb", str(db_file))
-        assert conn is not None
-        assert calls["n"] >= 2, "应重新连接"
-
-    assert db_file.exists(), "重建后文件应存在"
+    path = tmp_path / "broken.duckdb"
+    wal = tmp_path / "broken.duckdb.wal"
+    for file in (path, wal):
+        file.write_bytes(b"preserve")
+    with patch.object(mod.duckdb, "connect", side_effect=OSError("broken")) as connect:
+        with pytest.raises(OSError):
+            mod.DatabaseConnector("duckdb", str(path))
+    connect.assert_called_once_with(str(path))
+    assert path.read_bytes() == wal.read_bytes() == b"preserve"
 
 
 def test_is_lock_conflict_classification():
@@ -93,3 +82,48 @@ def test_is_lock_conflict_classification():
     assert _is_lock_conflict(OSError("Conflicting lock is held in PID 1"))
     assert not _is_lock_conflict(RuntimeError("The file is not a valid DuckDB database"))
     assert not _is_lock_conflict(ValueError("随便什么错"))
+
+
+def _make_config_conflict_error():
+    """构造「同一文件被不同配置打开」的异常(与真实报错同类型)。"""
+    import duckdb
+    return duckdb.ConnectionException(
+        "Connection Error: Can't open a connection to same database file "
+        "with a different configuration than existing connections"
+    )
+
+
+def test_config_conflict_does_not_delete_database(tmp_path):
+    """同一文件被不同配置打开时:抛异常,但**保留**数据库文件。
+
+    实测事故:一个只读探查进程(read_only=True)开着库,另一个进程
+    以读写打开 → DuckDB 报「different configuration」→ 旧代码把它
+    当"文件损坏"→ **删掉整个数据库**(财报/分红/分析结果全清空)。
+
+    这不是文件损坏,文件完好,只是被占着 —— 与锁冲突同等对待。
+    """
+    from src.db import db_connector as mod
+
+    db_file = tmp_path / "test.duckdb"
+    db_file.write_bytes(b"not-really-a-duckdb-but-exists")
+
+    with patch.object(mod.duckdb, "connect", side_effect=_make_config_conflict_error()):
+        with pytest.raises(Exception):
+            mod.DatabaseConnector("duckdb", str(db_file))
+
+    assert db_file.exists(), (
+        "配置冲突时数据库文件被删了!文件完好,只是被别的连接占着,不该删库。"
+    )
+
+
+def test_config_conflict_classified_as_conflict():
+    """「different configuration」应被识别为占用冲突(而非文件损坏)。"""
+    from src.db.db_connector import _is_lock_conflict
+
+    assert _is_lock_conflict(_make_config_conflict_error())
+    assert _is_lock_conflict(
+        RuntimeError(
+            "Can't open a connection to same database file "
+            "with a different configuration than existing connections"
+        )
+    )
