@@ -98,6 +98,10 @@ class FinancialMetric(BaseModel):
 
 class QueryResult(BaseModel):
     """查询结果"""
+    parent_balance_sheet: Optional[Dict[str, Any]] = None
+    parent_income_statement: Optional[Dict[str, Any]] = None
+    parent_cash_flow: Optional[Dict[str, Any]] = None
+
     report: Optional[FinancialReport] = None
     metrics: List[FinancialMetric] = Field(default_factory=list)
     balance_sheet: Optional[Dict[str, Any]] = Field(None, description="资产负债表数据")
