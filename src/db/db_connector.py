@@ -1522,12 +1522,14 @@ def _parse_table_data_to_model_data(
                     .replace('百万元', '')
                     .replace('千元', '')
                 )
-                # 处理括号表示的负数 (123) -> -123
+                # 处理括号表示的负数 (123) -> -123，避免 (-123) 变成 --123
                 if '(' in value_str_clean and ')' in value_str_clean:
-                    value_str_clean = '-' + value_str_clean.replace('(', '').replace(')', '')
+                    inner = value_str_clean.replace('(', '').replace(')', '')
+                    value_str_clean = inner if inner.startswith('-') else '-' + inner
 
-                # 处理百分比
-                if '%' in value_str_clean:
+                # 处理百分比（百分比不参与金额单位换算）
+                is_percent = '%' in value_str_clean
+                if is_percent:
                     value_str_clean = value_str_clean.replace('%', '')
                     value = float(value_str_clean)
                 elif value_str_clean in ('-', '－', ''):
@@ -1536,8 +1538,8 @@ def _parse_table_data_to_model_data(
                     value = float(value_str_clean)
 
                 # 单位换算：金额字段按 unit_factor 放大到「人民币元」
-                # 「每股」类字段（基本/稀释每股收益）保持原值，单位 元/股
-                if not _is_per_share_field(model_class, final_field):
+                # 「每股」类字段（基本/稀释每股收益）与百分比保持原值
+                if not is_percent and not _is_per_share_field(model_class, final_field):
                     value = value * unit_factor
 
                 model_data[final_field] = value
