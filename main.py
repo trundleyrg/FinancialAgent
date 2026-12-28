@@ -31,6 +31,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -38,6 +39,7 @@ import pandas as pd
 from src.db.db_connector import get_db, save_tables_to_db
 from src.skills.dividend.dividend_skill import run as run_dividend_skill
 from src.tools.chapter_extractor import PDFChapterExtractor
+from src.tools.report_period import select_analysis_period
 from src.tools.download_cninfo_reports import CNInfoReportDownloader
 from src.utils.llm_client import AIClient
 from src.utils.logger import main_logger
@@ -210,14 +212,81 @@ def parse_pdf_to_db(pdf_path: Path) -> dict[str, int]:
         extractor.close()
 
 
+def resolve_analysis_period(
+    stock_code: str, year: int | None = None,
+) -> tuple[int, str, str]:
+    """决定「分析哪一年、哪一期」→ (year, report_period, company_name)。
+
+    ``year`` 传 None → 按**当前时间**推断该分析哪一年、哪一期
+    (见 ``src/tools/report_period.py``:11-12 月 → 本年三季报,
+    9-10 月 → 本年半年度,1-8 月 → 上一年度年报),并在库里没有那一期时
+    自动回退到最近有数据的年份。
+
+    指定了年份 → 该年内按「覆盖时间最长优先」选一期
+    (FY 12 月 > Q3 9 月 > H1 6 月 > Q1 3 月)。
+    ⚠️ 顺序必须是 Q3 在 H1 **之前**:H1 是 1-6 月累计、Q3 是 1-9 月累计,
+    覆盖更长的是 Q3。实测 600285 / 000933 的 2026 年报都用的 Q3。
+    """
+    from src.config import PERIOD_FALLBACK_ORDER
+    from src.db import ReportKey, StatementRepository
+
+    db = get_db()
+    stmt_repo = StatementRepository(db)
+
+    # 通过 repository 查询该股在 consolidated_balance_sheet 中实际可用的报告期（兼容 DuckDB / PG）
+    all_rows = stmt_repo._query(
+        "consolidated_balance_sheet", ReportKey(stock_code=stock_code)
+    )
+    available_by_year: dict[int, list[str]] = {}
+    company_name_by_yp: dict[tuple[int, str], tuple[str, str]] = {}
+    for r in all_rows:
+        y = r.get("report_year")
+        p = r.get("report_period")
+        if y is None or not p:
+            continue
+        yi, ps = int(y), str(p)
+        available_by_year.setdefault(yi, []).append(ps)
+        ts = str(r.get("created_at") or "")
+        cname = r.get("company_name") or ""
+        if cname:
+            prev = company_name_by_yp.get((yi, ps))
+            if prev is None or ts >= prev[0]:
+                company_name_by_yp[(yi, ps)] = (ts, cname)
+
+    if year is None:
+        # 按当前时间推断「最新一份报告」,再在库里找它
+        year, report_period = select_analysis_period(available_by_year)
+        main_logger.info(
+            "按当前时间(%s)选定分析期:%d 年 %s",
+            datetime.now().strftime("%Y-%m-%d"), year, report_period,
+        )
+    else:
+        available = set(available_by_year.get(year) or ())
+        report_period = next(
+            (p for p in PERIOD_FALLBACK_ORDER if p in available), "FY"
+        )
+
+    hit = company_name_by_yp.get((int(year), report_period))
+    company_name = hit[1] if hit else stock_code
+    if report_period != "FY":
+        main_logger.info(
+            "%d 年无 FY 年报(年报通常次年 3-4 月发布),使用 %s 期数据",
+            year, report_period,
+        )
+    return year, report_period, company_name
+
+
 def run_dividend_analysis(
     stock_code: str,
-    year: int,
+    year: int | None = None,
     *,
-    trend_years: int = 5,
+    trend_years: int = 7,
     use_llm: bool = True,
 ) -> dict:
     """Step 4:跑红利股分析。
+
+    ``year`` 传 None → 按**当前时间**推断该分析哪一年、哪一期
+    (见 ``resolve_analysis_period``)。
 
     use_llm=False 时跳过 LLM 调用,只用 code 算关键指标(快速冒烟)。
     """
@@ -225,34 +294,7 @@ def run_dividend_analysis(
     main_logger.info("Step 4 / Dividend analysis: %s %s", stock_code, year)
     main_logger.info("=" * 70)
 
-    # 从 DB 取公司名 + 该年实际可用的报告期。
-    #
-    # 注意:不能硬查 report_period='FY' —— 年中做分析时当年年报还没出
-    # (如 2026-12 时 2026 只有 Q1/H1/Q3 季报),FY 查不到 → 公司名
-    # 退回股票代码、报告期也错标成 FY。
-    # 这里先探测该年有哪些报告期,按"覆盖时间最长优先"选一个
-    # (FY > H1 > Q3 > Q1),并用同一个期间查公司名,保证口径一致。
-    db = get_db()
-    period_rows = db._duckdb_conn.execute(
-        "SELECT DISTINCT report_period FROM consolidated_balance_sheet "
-        "WHERE stock_code=? AND report_year=?",
-        [stock_code, year],
-    ).fetchall()
-    available = {r[0] for r in period_rows if r and r[0]}
-    report_period = next((p for p in ("FY", "H1", "Q3", "Q1") if p in available), "FY")
-
-    row = db._duckdb_conn.execute(
-        "SELECT company_name FROM consolidated_balance_sheet "
-        "WHERE stock_code=? AND report_year=? AND report_period=? "
-        "ORDER BY created_at DESC LIMIT 1",
-        [stock_code, year, report_period],
-    ).fetchone()
-    company_name = row[0] if row else stock_code
-    if report_period != "FY":
-        main_logger.info(
-            "%d 年无 FY 年报(年报通常次年 3-4 月发布),使用 %s 期数据",
-            year, report_period,
-        )
+    year, report_period, company_name = resolve_analysis_period(stock_code, year)
 
     state = {
         "company_name": company_name,
@@ -451,8 +493,10 @@ def main():
 
     elif cmd == "analyze":
         # python main.py analyze 600285 2024
+        # 不给年份 → 按当前时间推断分析哪一年、哪一期
+        # (见 src/tools/report_period.py),窗口默认往前 7 年
         code = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CODE
-        year = int(sys.argv[3]) if len(sys.argv) > 3 else DEFAULT_YEAR
+        year = int(sys.argv[3]) if len(sys.argv) > 3 else None
         run_dividend_analysis(code, year)
 
     elif cmd == "qdownload":
