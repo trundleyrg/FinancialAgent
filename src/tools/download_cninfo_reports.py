@@ -420,6 +420,12 @@ class CNInfoReportDownloader:
             ts_ms = ann.get('announcementTime', 0)
             if not adj or not ts_ms:
                 continue
+            # 只保留**真正的分红实施公告** —— 巨潮全文搜「权益分派」会带回
+            # 「调整回购价格上限」「暂停转股提示」「法律意见书」这类辅助公告,
+            # 它们标题里同样带年份与期数字样,归年归 kind 后会与真正的分配
+            # 公告撞 dedup 键,把真数据顶掉(实测 002236 的 2021 年)。
+            if not _is_distribution_announcement(title):
+                continue
             from datetime import datetime
             ts = datetime.utcfromtimestamp(ts_ms / 1000.0)
             title_year, kind = _parse_dividend_announcement_title(title)
@@ -549,6 +555,10 @@ def query_dividend_announcements(
         ts_ms = ann.get('announcementTime', 0)
         if not adj or not ts_ms:
             continue
+        # 只保留真正的分红实施公告(辅助公告会撞 dedup 键顶掉真数据)。
+        # 详见 CNInfoReportDownloader.query_dividend_announcements 的说明。
+        if not _is_distribution_announcement(title):
+            continue
         from datetime import datetime
         ts = datetime.utcfromtimestamp(ts_ms / 1000.0)
         # 按**分配年度**归年(标题里的年份),读不出才回退到发布年 - 1。
@@ -584,26 +594,49 @@ def _extract_dividend_total(text: str) -> float | None:
       1. 「现金分红总额为 425,113,999.05 元」
       2. 「（现金红利派发总额÷参与利润分配的总股数）×10=817,850,566.48元÷…」
       3. 「合计派发现金总额为 588,619,383.30 元」
+      4. 「现金分红总额1,250,916,066.60 元」—— **中间没有「为」**
+         (实测大华股份 002236 全部 6 份公告都是这个写法)。
+         漏了它 → 总额抽不出 → 分红率退回「每10股 × 年末总股本」反推,
+         分子口径与公告不一致。
+      5. 「共计派发现金人民币36,900.90**万元**」—— 单位是万元(军信股份
+         2022/2023),不乘 1e4 会差 4 个数量级。
+      6. 「共计派发现金分红总额（含税）=770,211,531股×6.53元÷10股
+         =502,948,129.74元」—— 实施公告里同时引述了股东会的**预案**金额,
+         要的是**实际派发**那笔。
     """
     if not text:
         return None
     flat = text.replace(" ", "").replace("\n", "").replace(" ", "")
 
+    # (正则, 金额倍率) —— 按优先级从高到低。
     patterns = (
+        # 句式 6:实施公式,放最前 —— 同一份公告里还引述了股东会的**预案**
+        # 金额(「拟共计派发现金人民币506,905,466.46元」),预案不是实际派发额。
+        (r"=[0-9,]+股×[0-9.]+元[÷/]10股=([0-9,]+\.?[0-9]*)元", 1),
+        # 句式 5:单位是**万元**
+        (r"共计派发现金人民币([0-9,]+\.?[0-9]*)万元", 10_000),
+        # 「共计派发现金人民币X元」
+        (r"共计派发现金人民币([0-9,]+\.?[0-9]*)元", 1),
         # 句式 1:最明确,优先
-        r"现金分红总额为([0-9,]+\.?[0-9]*)元",
+        (r"现金分红总额为([0-9,]+\.?[0-9]*)元", 1),
         # 句式 3:早期公告
-        r"合计派发现金总额为([0-9,]+\.?[0-9]*)元",
+        (r"合计派发现金总额为([0-9,]+\.?[0-9]*)元", 1),
         # 句式 4:每股派现型公告(600285 表述)
-        r"共计派发现金红利([0-9,]+\.?[0-9]*)元",
+        (r"共计派发现金红利([0-9,]+\.?[0-9]*)元", 1),
         # 句式 2:折算公式
-        r"×10=([0-9,]+\.?[0-9]*)元",
+        (r"×10=([0-9,]+\.?[0-9]*)元", 1),
+        # 句式 5':「现金分红总额X元」——数字紧跟「总额」,中间没有「为」
+        # (大华股份 002236 全部 6 份公告都是这个写法)。
+        # 漏了它 → 总额抽不出 → 分红率退回「每10股 × 年末总股本」反推,
+        # 分子口径与公告不一致(大华 2023 年反推值比公告总额偏大 0.6%)。
+        # 放在最后:前面的句式更明确,优先用它们。
+        (r"现金分红总额([0-9,]+\.?[0-9]*)元", 1),
     )
-    for pat in patterns:
+    for pat, factor in patterns:
         m = re.search(pat, flat)
         if m:
             try:
-                return float(m.group(1).replace(",", ""))
+                return float(m.group(1).replace(",", "")) * factor
             except (TypeError, ValueError):
                 continue
     return None
@@ -614,7 +647,7 @@ def _parse_dividend_announcement_title(title: str) -> tuple[int | None, str]:
 
     Returns:
         (year, kind) —— year 是**分配年度**(公告标题里的年份),
-        kind 是 'annual'(年度分配) / 'interim'(中期或半年度分配)。
+        kind 是 'annual'(年度分配) / 'interim'(期中分配:半年度/中期/季度)。
         解析不出年份时返回 (None, 'annual')。
 
     为什么不能按发布时间归年:「2024年半年度权益分派实施公告」发布于 2024-08,
@@ -622,20 +655,164 @@ def _parse_dividend_announcement_title(title: str) -> tuple[int | None, str]:
     (发布于 2025-06)撞在同一年,后入库的半年度数值会覆盖年度数值 ——
     实测东阿阿胶 2023/2024/2025 三年的分红率因此算错。
 
-    ⚠️ 「中期」也必须认:有的公司写「2024年**中期**权益分派实施公告」
-    (实测神火股份 000933)。漏了它 → 中期被标成 annual → 与同年年度分配
-    撞 dedup 键(000933, 2024, cash_dividend, annual)→ **年度分配被覆盖**,
-    2024 年只剩中期那笔,分红率从真实的约 41.8% 算成 15.67%。
+    ⚠️ 所有**期中**分配的写法都必须认,否则会被标成 annual,与同年年度分配
+    撞 dedup 键(stock, year, cash_dividend, annual)→ **年度分配被覆盖丢失**:
+      - 「中期」   (实测神火股份 000933)—— 2024 年分红率从 41.8% 算成 15.67%
+      - 「前三季度」(实测大华股份 002236)—— 2023/2025 两年的年度分配
+        (3.82 / 3.70 元/10股)被同年「前三季度」分配顶掉,分红率与
+        每股分红全错。
+      - 「一季度」「二季度」「三季度」
     """
     if not title:
         return None, "annual"
     flat = title.replace(" ", "").replace("　", "")
-    m = re.search(r"(20\d{2})年(半年度|中期|年度)?", flat)
+    # 期数标签:顺序敏感 —— 「前三季度」要排在「三季度」之前,
+    # 否则「2023年前三季度」会先匹配到「三季度」而漏掉「前」字
+    # (结果同样落进 annual,与年度分配撞键)。
+    m = re.search(
+        r"(20\d{2})年"
+        r"(前三季度|第三季度|第二季度|第一季度|三季度|二季度|一季度"
+        r"|半年度|中期|年度)?",
+        flat,
+    )
     if not m:
         return None, "annual"
     year = int(m.group(1))
-    kind = "interim" if m.group(2) in ("半年度", "中期") else "annual"
+    kind = _PERIOD_KIND.get(m.group(2), "annual")
     return year, kind
+
+
+# 分配期数 → dividend_kind。
+#
+# kind 决定 dedup 键 (stock_code, report_year, event_type, dividend_kind),
+# 因此**必须能区分同一年度内的不同分配**:
+#   年度            → annual   (一年一次,次年公告)
+#   半年度 / 中期   → interim  (H1 期中分配)
+#   一/二/三季度    → q1/q2/q3 (季度期中分配)
+#
+# 二值(annual/interim)不够用:有公司同一年发两次期中分配
+# (实测鱼跃医疗 002223 2025:半年度 + 前三季度;智飞生物 300121 2024 同),
+# 都标成 interim 就会互相覆盖,分红总额少算一笔。
+_PERIOD_KIND = {
+    None: "annual",
+    "年度": "annual",
+    "半年度": "interim",
+    "中期": "interim",
+    "一季度": "q1",
+    "第一季度": "q1",
+    "二季度": "q2",
+    "第二季度": "q2",
+    "三季度": "q3",
+    "第三季度": "q3",
+    "前三季度": "q3",
+}
+
+
+def _is_distribution_announcement(title: str) -> bool:
+    """这个公告是不是**真正的分红实施公告**?
+
+    巨潮全文搜「权益分派」会带回一堆**不是分红**的公告:
+      「关于…权益分派实施后调整回购股份价格上限的公告」
+      「关于实施权益分派期间XX转债暂停转股的提示性公告」
+      「…差异化权益分派事项的法律意见书 / 核查意见」
+      「关于2021年度权益分派方案实施后调整非公开发行A股股票发行价格…的公告」
+
+    这些公告标题里同样带年份与「年度/半年度」字样 → 归年 + 归 kind 之后
+    与**真正的**分配公告撞同一把 dedup 键
+    (stock_code, report_year, event_type, dividend_kind),把真数据顶掉。
+
+    实测大华股份 002236:上面最后那条「调整非公开发行价格」的公告把
+    2021 年的真实年度分配(2.70 元/10股)顶成了 None。
+
+    判据:标题含「实施公告」/「实施的公告」。
+    实测 150 只股票:所有真正的分配公告都含这两个写法之一
+    (「…权益分派实施公告」/「…权益分派实施的公告」);
+    而被排除的辅助公告一律是「…的公告 / 提示性公告 / 法律意见书 / 核查意见」。
+    标题带后缀的真公告(如「2025年年度权益分派实施公告（2026-018）」)仍含
+    「实施公告」,不会被误杀。
+    """
+    if not title:
+        return False
+    # 剥掉巨潮的高亮标签 <em>…</em> 再判断
+    flat = re.sub(r"<[^>]*>", "", title)
+    flat = flat.replace(" ", "").replace("　", "")
+    if "已取消" in flat:
+        return False   # 该次分配被取消,不是有效分配
+    return "实施公告" in flat or "实施的公告" in flat
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 「向全体股东每10股派…」—— 分配方案 / 实施句里的那笔派息
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# 为什么必须锚定「向全体股东」:同一份公告里还有两类会干扰的数字 ——
+#   ① 差异化税率表的**税后**金额:
+#      「…证券投资基金每10股派8.100000元」(军信/东阿阿胶都有)
+#   ② 减持价格调整表里**往年**的分红方案:
+#      「…每10股派发现金红利3.80元（2021年度）…每10股转增5股」(军信 2025 公告)
+# 不锚定就会抽到这些数。实测被坑到的:
+#   - 军信股份 301109:2022/2023 抽到 8.1(应 9.0)、2024/2025 抽到 3.80(应 9.0 / 6.53)
+#   - 东阿阿胶 000423:2016 抽到 8.1(应 9.0)
+#
+# 「实施句」(派发X元现金)与「方案句」(派发现金红利X元)都是**全体股东**拿到
+# 的含税金额,两者一致;实施句优先(它就是实际派发的那笔)。
+_PER10_IMPL_RE = re.compile(
+    r"向全体股东每\s*10\s*股派(?:发)?([0-9]+(?:\.[0-9]+)?)元人民币现金"
+)
+_PER10_PLAN_RE = re.compile(
+    r"向全体股东每\s*10\s*股派发现金(?:红利|分红)?([0-9]+(?:\.[0-9]+)?)元"
+)
+# 送股 / 转增:同样锚定「向全体股东每10股」,避开减持价格调整表里的往年方案。
+_SPLIT_BONUS_RE = re.compile(
+    r"向全体股东每\s*10\s*股送(?:红股)?([0-9]+(?:\.[0-9]+)?)股"
+)
+_SPLIT_CAPITALIZED_RE = re.compile(
+    r"向全体股东每\s*10\s*股转增(?:股本)?([0-9]+(?:\.[0-9]+)?)股"
+)
+
+
+def _extract_per10_anchored(text: str) -> float | None:
+    """「向全体股东每10股派…」—— 含税、全体股东实得的每 10 股派息。
+
+    抽不到返回 None(调用方再退回通用的「每10股派X元」正则)。
+    """
+    if not text:
+        return None
+    flat = text.replace(" ", "").replace("\n", "")
+    for regex in (_PER10_IMPL_RE, _PER10_PLAN_RE):
+        m = regex.search(flat)
+        if m:
+            try:
+                return float(m.group(1))
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _extract_split_anchored(text: str) -> tuple[float | None, float | None]:
+    """「向全体股东每10股送X股 / 转增Y股」→ (送股, 转增),单位:股/10股。
+
+    抽不到就是 (None, None) —— **不能**用没锚定的「每10股转增X股」去猜,
+    减持价格调整表里列着往年的转增比例(军信 2025 公告里写着「2021年度…
+    每10股转增5股」,而 2025 年方案明确「不以资本公积金转增股本」)。
+    """
+    if not text:
+        return None, None
+    flat = text.replace(" ", "").replace("\n", "")
+    bonus = capitalized = None
+    m = _SPLIT_BONUS_RE.search(flat)
+    if m:
+        try:
+            bonus = float(m.group(1))
+        except (TypeError, ValueError):
+            bonus = None
+    m = _SPLIT_CAPITALIZED_RE.search(flat)
+    if m:
+        try:
+            capitalized = float(m.group(1))
+        except (TypeError, ValueError):
+            capitalized = None
+    return bonus, capitalized
 
 
 def _extract_dividend_from_pdf(pdf_path: str) -> dict:
@@ -684,7 +861,23 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
         'total_shares': None, 'event_date': None, 'record_date': None,
         'cash_dividend_total': None,   # 公告披露的现金分红总额(元)——权威分子
         'dividend_kind': 'annual',     # 'annual' 年度分配 / 'interim' 半年度分配
+        # 送股 / 转增(股,每 10 股)—— 用来把历年每股分红折算到同一股本口径
+        'bonus_shares_per_10': None,
+        'capitalized_shares_per_10': None,
     }
+    # 0. 「向全体股东每10股派…」—— 方案/实施句,含税、全体股东实得的那笔。
+    #
+    # 优先于下面所有「每10股派X元」的通用正则:通用正则会撞上公告里的
+    # 差异化税率表(税后额)与减持价格调整表(往年方案),抽出来的数是错的。
+    # 详见 _PER10_IMPL_RE 上方的说明。
+    anchored_per10 = _extract_per10_anchored(text)
+    anchored_bonus, anchored_capitalized = _extract_split_anchored(text)
+    out['bonus_shares_per_10'] = anchored_bonus
+    out['capitalized_shares_per_10'] = anchored_capitalized
+    if anchored_per10 is not None:
+        out['cash_per_10_shares'] = anchored_per10
+        out['cash_per_share'] = round(anchored_per10 / 10.0, 6)
+
     # 1. 每股派息 —— **含税优先**
     #
     # 公告里同一笔分配会出现两个数:
@@ -707,7 +900,10 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
         m = re.search(
             r"每\s*([0-9]+)\s*股派[发]?\s*现金红利?\s*([0-9]+\.[0-9]+)\s*元", text
         )
-        if m:
+        # 已经从「向全体股东每10股派…」拿到权威值时不要用这条覆盖 ——
+        # 它没有锚点,会撞上差异化税率表的税后额(实测军信股份 301109
+        # 2022/2023 抽到 8.1,正确值 9.0)。
+        if m and out['cash_per_share'] is None:
             shares, per = int(m.group(1)), float(m.group(2))
             out['cash_per_share'] = round(per / shares, 4)
             # 每 10 股派息直接从原值算,不要拿已舍入的每股值 × 10 ——
@@ -771,9 +967,16 @@ def _extract_dividend_from_pdf(pdf_path: str) -> dict:
     # 7. 交叉校验:总额 ÷ 总股本 是**含税**每股派息(总额本身是含税的)。
     #    与解析出的每股值差得远 → 说明解析到了税后数,改用总额推出来的。
     #    实测 600285 2025:含税 1.10 元/股,税后 0.99 元/股 —— 差 10%。
+    #
+    #    ⚠️ 已经从「向全体股东每10股派…」拿到权威值时**不做**这个纠正:
+    #    那句话本身就是含税的全体股东实得金额,而「总额 ÷ 总股本」的
+    #    分母含**不参与分配**的回购股 —— 两者口径不同,不是解析错。
+    #    实测军信股份 301109 2025:实施句 6.53 元/10股(参与分配股本
+    #    770,211,531股),总额 ÷ 总股本(789,100,842股)只有 6.373686 元/10股,
+    #    差 2.45% —— 纠正它会把公告写明的派息额改错。
     total = out['cash_dividend_total']
     shares = out['total_shares']
-    if total and shares and out['cash_per_share']:
+    if anchored_per10 is None and total and shares and out['cash_per_share']:
         implied = total / shares
         if implied > 0 and abs(implied - out['cash_per_share']) / implied > 0.02:
             out['cash_per_share'] = round(implied, 6)
@@ -845,6 +1048,9 @@ def persist_dividend_to_db(
         # 优先用 events 自带的 total_shares,否则从 share_structure 取
         total_shares = ev.get('total_shares') or share_by_year.get(ry)
         scheme = ev.get('announcement_title', '').split(' ')[0]
+        # 送股 / 转增(股,每 10 股)—— 用来把历年每股分红折算到同一股本口径
+        bonus10 = ev.get('bonus_shares_per_10')
+        capitalized10 = ev.get('capitalized_shares_per_10')
 
         # UPSERT(更新或初始化):已存在则刷新字段,不存在则插入。
         # dedup 键含 dividend_kind —— 同一年内年度分配与半年度分配是**两笔**
@@ -866,12 +1072,15 @@ def persist_dividend_to_db(
                 "UPDATE capital_change_events SET "
                 " company_name=?, event_date=?, record_date=?, "
                 " cash_per_10_shares=?, total_shares=?, "
+                " bonus_shares_per_10=COALESCE(?, bonus_shares_per_10), "
+                " capitalized_shares_per_10=COALESCE(?, capitalized_shares_per_10), "
                 " cash_dividend_total=COALESCE(?, cash_dividend_total), "
                 " source=?, scheme_description=?, updated_at=CURRENT_TIMESTAMP "
                 "WHERE id=?",
                 [company_name, ev.get('event_date') or '1900-01-01',
                  ev.get('record_date'),
-                 cps10 or 0.0, total_shares, total_amt, source, scheme, row_id],
+                 cps10 or 0.0, total_shares, bonus10, capitalized10,
+                 total_amt, source, scheme, row_id],
             )
             updated += 1
             continue
@@ -881,11 +1090,13 @@ def persist_dividend_to_db(
             "INSERT INTO capital_change_events "
             "(company_name, stock_code, report_year, report_period, "
             " event_type, event_date, record_date, cash_per_10_shares, total_shares, "
+            " bonus_shares_per_10, capitalized_shares_per_10, "
             " cash_dividend_total, dividend_kind, source, scheme_description) "
-            "VALUES (?, ?, ?, 'FY', 'cash_dividend', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, 'FY', 'cash_dividend', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [company_name, stock_code, ry, ev.get('event_date') or '1900-01-01',
              ev.get('record_date'),
-             cps10 or 0.0, total_shares, total_amt, kind, source, scheme],
+             cps10 or 0.0, total_shares, bonus10, capitalized10,
+             total_amt, kind, source, scheme],
         )
         inserted += 1
     if updated:
@@ -951,7 +1162,7 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description='巨潮资讯网年度报告下载器')
-    parser.add_argument('code_or_name', nargs='?', default='000423',
+    parser.add_argument('code_or_name',
                         help='股票代码（如000423）或公司名称（如东阿阿胶）')
     parser.add_argument('--years', '-y', type=str, default='2015-2025',
                         help='年份范围，格式：2015-2025 或 2015,2016,2020')

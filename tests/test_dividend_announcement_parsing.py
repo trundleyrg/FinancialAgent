@@ -130,6 +130,137 @@ def test_extract_dividend_total_prefers_dedicated_statement():
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# 每 10 股派息:必须取「向全体股东」那笔(含税、税前)
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# 公告里同一份文件有三处「每10股派X元」,只有第一处是要的:
+#   ① 「向全体股东每10股派发9.000000元人民币现金」  ← 全体股东实得(含税)✅
+#   ② 「…证券投资基金每10股派8.100000元」          ← 差异化税率表的**税后**额❌
+#   ③ 「…每10股派发现金红利3.80元（2021年度）」       ← 减持价格调整表里的**往年**方案❌
+#
+# 实测被 ②③ 坑到的:
+#   - 军信股份 301109:2022/2023 抽到 8.1(应为 9.0)、2024/2025 抽到 3.80(应为 9.0 / 6.53)
+#   - 东阿阿胶 000423:2016 抽到 8.1(应为 9.0)
+
+TEXT_JUNXIN_2022 = """
+二、本次实施的权益分派方案本公司2022年年度权益分派方案为：以公司现有总股本
+410,010,000股为基数，向全体股东每10股派发9.000000元人民币现金（含税；扣税后，
+QFII、RQFII以及持有首发前限售股的个人和证券投资基金每10股派8.100000元；
+持有首发后限售股、首发后可出借限售股、股权激励限售股及无限售流通股的个人
+股息红利税实行差别化税率征收），共计派发现金人民币36,900.90万元（含税）。
+"""
+
+TEXT_JUNXIN_2024 = """
+1、2024年年度股东大会审议通过的2024年度利润分配及资本公积金转增股本方案为：
+以公司现有总股本563,643,459股为基数，向全体股东每10股派发现金红利9元（含税）,
+共计派发现金人民币507,279,113.10元，不送红股；同时，以资本公积金向全体股东
+每10股转增4股，合计转增225,457,383股，转增后公司总股本为789,100,842股。
+2、二、本次实施的权益分派方案本公司2024年年度权益分派方案为：以公司现有总股本
+剔除已回购股份0股后的563,643,459股为基数，向全体股东每10股派发9.000000元
+人民币现金（含税；扣税后，通过深股通持有股份的香港市场投资者、境外机构
+（含QFII、RQFII）以及持有首发前限售股的个人和证券投资基金每10股派8.100000元）。
+"""
+
+TEXT_JUNXIN_2025 = """
+二、本次实施的权益分派方案本公司2025年年度权益分派方案为：以公司现有总股本
+789,100,842股剔除公司回购专用证券账户中累计已回购股份18,889,311股后的总股本
+770,211,531股为基数，向全体股东每10股派发现金分红6.53元（含税）,
+共计派发现金分红总额（含税）=770,211,531股×6.53元÷10股=502,948,129.74元，
+不送红股，不以资本公积金转增股本。
+一、2025年年度股东会审议通过的2025年度利润分配方案为：以公司现有总股本
+789,100,842股剔除回购专用证券账户中累计已回购股份12,829,071股后的股本
+776,271,771股为基数，拟向全体股东每10股派发现金分红6.53元（含税），拟共计
+派发现金人民币506,905,466.46元（含税）。
+"""
+
+# 减持价格调整表:列着**往年**的分红方案与转增比例(2021/2022/2023/2024/2025 各一行)
+TEXT_JUNXIN_2025_REDUCE_TABLE = """
+3、上述承诺对应的发行价将按深圳证券交易所的相关规定进行调整。本次权益分派
+实施后，上述最低减持价格相应调整为不低于13.82元/股。调整过程如下：
+序号 报告期 利润分配方案 调整后最低减持价格
+1 2021年度 每10股派发现金红利3.80元（含税），每10股转增5股 22.95元/股
+2 2022年度 每10股派发现金红利9元（含税） 22.05元/股
+3 2023年度 每10股派发现金红利9元（含税） 21.15元/股
+4 2024年度 每10股派发现金红利9元（含税），每10股转增4股 14.46元/股
+5 2025年度 每10股派发现金红利6.53元（含税） 13.82元/股
+"""
+
+TEXT_DONGE_2016 = """
+二、权益分派方案本公司2016年年度权益分派方案为：以公司现有总股本654,021,537股
+为基数，向全体股东每10股派9元人民币现金（含税；扣税后，QFII、RQFII以及持有
+股改限售股、首发限售股的个人和证券投资基金每10股派8.1元；持有非股改、非首发
+限售股及无限售流通股的个人股息红利税实行差别化税率征收）。
+"""
+
+
+def _extract_per10(text):
+    """跑一遍完整的 PDF 提取,只取每 10 股派息。"""
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp()) / "ann.pdf"
+    _write_minimal_pdf(tmp, text)
+    return _extract_dividend_from_pdf(str(tmp))
+
+
+def test_extract_per10_prefers_all_shareholders_over_after_tax():
+    """实施句「向全体股东每10股派发9.000000元」优先于税后 8.100000 元。"""
+    out = _extract_per10(TEXT_JUNXIN_2022)
+    assert out["cash_per_10_shares"] == pytest.approx(9.0, rel=1e-6)
+    assert out["cash_per_share"] == pytest.approx(0.9, rel=1e-6)
+
+
+def test_extract_per10_ignores_prior_year_reduction_price_table():
+    """减持价格调整表里的往年方案(3.80 元/10股)不能被抽成本次派息。"""
+    out = _extract_per10(TEXT_JUNXIN_2024 + TEXT_JUNXIN_2025_REDUCE_TABLE)
+    assert out["cash_per_10_shares"] == pytest.approx(9.0, rel=1e-6)
+
+
+def test_extract_per10_from_implementation_sentence_with_2025_wording():
+    """2025 年写法:「向全体股东每10股派发现金分红6.53元」。"""
+    out = _extract_per10(TEXT_JUNXIN_2025 + TEXT_JUNXIN_2025_REDUCE_TABLE)
+    assert out["cash_per_10_shares"] == pytest.approx(6.53, rel=1e-6)
+
+
+def test_extract_per10_not_after_tax_qfii_amount():
+    """东阿阿胶 2016:税后 QFII 8.1 元/10股不是派息,含税值是 9 元。"""
+    out = _extract_per10(TEXT_DONGE_2016)
+    assert out["cash_per_10_shares"] == pytest.approx(9.0, rel=1e-6)
+
+
+def test_extract_capitalized_shares_per_10():
+    """「以资本公积金向全体股东每10股转增4股」→ 转增 4 股/10股。"""
+    out = _extract_per10(TEXT_JUNXIN_2024)
+    assert out["capitalized_shares_per_10"] == pytest.approx(4.0, rel=1e-6)
+    assert not out["bonus_shares_per_10"]
+
+
+def test_extract_no_capitalized_when_not_in_scheme():
+    """2025 年方案明确「不以资本公积金转增股本」→ 不该从往年表里抓 5 股。"""
+    out = _extract_per10(TEXT_JUNXIN_2025 + TEXT_JUNXIN_2025_REDUCE_TABLE)
+    assert not out["capitalized_shares_per_10"]
+
+
+def test_extract_dividend_total_with_wan_yuan_unit():
+    """「共计派发现金人民币36,900.90万元」—— 单位是**万元**,差 1e4。"""
+    assert _extract_dividend_total(TEXT_JUNXIN_2022) == pytest.approx(369_009_000.0, rel=1e-9)
+
+
+def test_extract_dividend_total_with_renminbi_yuan():
+    """「共计派发现金人民币507,279,113.10元」。"""
+    assert _extract_dividend_total(TEXT_JUNXIN_2024) == pytest.approx(507_279_113.10, rel=1e-9)
+
+
+def test_extract_dividend_total_prefers_implemented_over_proposed():
+    """实施公告里同时有**预案**金额(506,905,466.46)与**实际派发**金额。
+
+    实际派发才是权威分子 —— 预案是股东会审议时的方案,回购股份增加后
+    按「分配比例不变」原则调减了总额。
+    """
+    assert _extract_dividend_total(TEXT_JUNXIN_2025) == pytest.approx(502_948_129.74, rel=1e-9)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # _parse_dividend_announcement_title — 从标题解析分配年度与性质
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -148,6 +279,20 @@ def test_extract_dividend_total_prefers_dedicated_statement():
         #  分红率从真实的约 41.8% 算成 15.67%)
         ("河南神火煤电股份有限公司2024年中期权益分派实施公告", 2024, "interim"),
         ("某公司2026年中期权益分派实施公告", 2026, "interim"),
+        # ⚠️ 「前三季度」等**季度期**分配也必须认,而且要与年度分配区分开。
+        # 漏了它 → 前三季度被标成 annual → 与同年「年度」分配撞 dedup 键
+        # (stock, year, cash_dividend, annual)→ **年度分配被覆盖丢失**。
+        # 实测大华股份 002236:2023/2025 两年的年度分配(3.82 / 3.70 元/10股)
+        # 都被同年「前三季度」分配顶掉,分红率与每股分红全错。
+        #
+        # 季度期之间也要彼此区分:同一年内可能既有「前三季度」又有「半年度」
+        # (实测鱼跃医疗 002223 2025、智飞生物 300121 2024),都归成同一个
+        # kind 同样会互相覆盖。
+        ("浙江大华技术股份有限公司2023年前三季度权益分派实施公告", 2023, "q3"),
+        ("某公司2024年三季度权益分派实施公告", 2024, "q3"),
+        ("某公司2024年第三季度权益分派实施公告", 2024, "q3"),
+        ("某公司2024年第一季度权益分派实施公告", 2024, "q1"),
+        ("某公司2024年第二季度权益分派实施公告", 2024, "q2"),
     ],
 )
 def test_parse_announcement_title(title, year, kind):
@@ -155,6 +300,27 @@ def test_parse_announcement_title(title, year, kind):
     got_year, got_kind = _parse_dividend_announcement_title(title)
     assert got_year == year
     assert got_kind == kind
+
+
+def test_parse_announcement_title_distinguishes_annual_from_q3():
+    """同一年度的「年度」与「前三季度」必须解析成**不同**的 kind。
+
+    dedup 键是 (stock_code, report_year, event_type, dividend_kind) ——
+    两笔分配只有 kind 不同才不会互相覆盖。
+    """
+    _, annual_kind = _parse_dividend_announcement_title("2023年年度权益分派实施公告")
+    _, q3_kind = _parse_dividend_announcement_title("2023年前三季度权益分派实施公告")
+    assert annual_kind != q3_kind
+
+
+def test_parse_announcement_title_distinguishes_q3_from_half_year():
+    """同年「前三季度」与「半年度」也是两笔独立分配,kind 不能相同。
+
+    实测鱼跃医疗 002223 2025:两笔都有,kind 相同会互相覆盖。
+    """
+    _, q3_kind = _parse_dividend_announcement_title("2025年前三季度权益分派实施公告")
+    _, h1_kind = _parse_dividend_announcement_title("2025年半年度权益分派实施公告")
+    assert q3_kind != h1_kind
 
 
 def test_parse_announcement_title_defaults_to_annual():
@@ -378,3 +544,83 @@ def test_extract_dividend_total_from_per_share_wording():
         "每股派发现金红利1.10元（含税），共计派发现金红利623,827,034.60元"
     )
     assert _extract_dividend_total(text) == pytest.approx(623_827_034.60, rel=1e-9)
+
+
+def test_extract_dividend_total_without_wei():
+    """句式「现金分红总额1,250,916,066.60 元」—— **中间没有「为」**。
+
+    实测大华股份 002236 全部 6 份公告都是这个写法。漏了它 →
+    总额抽不出 → 分红率退回「每10股 × 年末总股本」反推,分子口径
+    与公告不一致(大华 2023 年反推值比公告总额偏大 0.6%)。
+    """
+    text = (
+        "以截至2024年3月28日扣除公司回购股份的股本3,274,649,389股为基数，"
+        "向全体股东每10股派发现金3.82元（含税），"
+        "现金分红总额1,250,916,066.60元（含税），不送红股"
+    )
+    assert _extract_dividend_total(text) == pytest.approx(1_250_916_066.60, rel=1e-9)
+
+
+def test_extract_dividend_total_ignores_per_share_formula():
+    """「每股现金分红=本次实际现金分红总额/公司总股本，即0.3797018元」不是总额。
+
+    这里的「现金分红总额」后面跟的是「/公司总股本」,不是数字 —— 不能
+    被句式 5 误抓成 0.3797018(那是**每股**金额,当分子会把分红率
+    算成万分之一量级)。
+    """
+    text = (
+        "本次权益分派实施后除权除息参考价格为："
+        "本次实际现金分红总额/公司总股本，即0.3797018元（保留7位小数，"
+        "最后一位四舍五入）。"
+    )
+    assert _extract_dividend_total(text) is None
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 公告筛选:只把「权益分派实施公告」当作分红事件
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# 巨潮全文搜「权益分派」会带回一堆**不是分红**的公告:
+#   「关于…权益分派实施后调整回购股份价格上限的公告」
+#   「关于实施权益分派期间XX转债暂停转股的提示性公告」
+#   「…差异化权益分派事项的法律意见书 / 核查意见」
+# 这些公告标题里同样带年份与「年度/半年度」字样 → 归年 + 归 kind 之后
+# 与**真正的**分配公告撞同一把 dedup 键,把真数据顶掉。
+#
+# 实测大华股份 002236:「关于2021年度权益分派方案实施后调整非公开发行A股
+# 股票发行价格和发行数量的公告」把 2021 年的真实年度分配顶成了 None。
+
+
+def test_is_distribution_announcement_accepts_implementation_notices():
+    """真正的分配公告 → 认。"""
+    from src.tools.download_cninfo_reports import _is_distribution_announcement
+
+    assert _is_distribution_announcement("2023年年度权益分派实施公告")
+    assert _is_distribution_announcement("2023年前三季度权益分派实施公告")
+    assert _is_distribution_announcement("2024年半年度权益分派实施公告")
+    # 巨潮标题带 <em> 高亮标签,要能剥掉
+    assert _is_distribution_announcement(
+        "2023年年度<em>权益</em><em>分派</em>实施公告"
+    )
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        # 调整回购价格上限(公告的是价格,不是分红)
+        "关于2023年年度权益分派实施后调整回购股份价格上限的公告",
+        # 暂停转股提示
+        "关于实施权益分派期间华亚转债暂停转股的提示性公告",
+        # 法律意见书 / 核查意见(差异化分红)
+        "中信证券股份有限公司关于某公司差异化权益分派事项的核查意见",
+        # 非公开发行价格调整(002236 2021:它顶掉了真实的 2021 年度分配)
+        "关于2021年度权益分派方案实施后调整非公开发行A股股票发行价格和发行数量的公告",
+        # 更正 / 已取消 —— 不是「实施公告」结尾
+        "关于2020年年度权益分派实施公告（已取消）",
+    ],
+)
+def test_is_distribution_announcement_rejects_ancillary_notices(title):
+    """非分配公告 → 不认(否则会污染 dedup 键、顶掉真数据)。"""
+    from src.tools.download_cninfo_reports import _is_distribution_announcement
+
+    assert not _is_distribution_announcement(title)
