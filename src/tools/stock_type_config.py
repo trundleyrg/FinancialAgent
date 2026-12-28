@@ -70,7 +70,7 @@ STOCK_TYPE_KEYWORDS = {
         "轨道交通", "高铁",
 
         # 农业
-        "农业", "种植", "养殖", "饲料", "化肥", "农药",
+        "农业", "种植", "养殖", "饲料",
 
         # 造纸包装
         "造纸", "纸业", "包装", "印刷",
@@ -185,7 +185,7 @@ STOCK_TYPE_KEYWORDS = {
         "超市", "便利店", "百货", "商贸", "零售",
 
         # 医疗健康
-        "医药", "医院", "医疗器械", "中药", "保健品", "医疗服务",
+        "医药", "医院", "医疗器械", "中药", "医疗服务",
         "医学检验", "体外诊断", "医药商业", "医药流通",
 
         # 公用事业
@@ -243,11 +243,11 @@ def add_keywords(stock_type: str, keywords: list) -> None:
         keywords: 关键词列表
     """
     if stock_type in STOCK_TYPE_KEYWORDS:
-        STOCK_TYPE_KEYWORDS[stock_type].extend(keywords)
-        # 去重
-        STOCK_TYPE_KEYWORDS[stock_type] = list(set(STOCK_TYPE_KEYWORDS[stock_type]))
+        STOCK_TYPE_KEYWORDS[stock_type] = list(
+            dict.fromkeys([*STOCK_TYPE_KEYWORDS[stock_type], *keywords])
+        )
     else:
-        STOCK_TYPE_KEYWORDS[stock_type] = keywords
+        STOCK_TYPE_KEYWORDS[stock_type] = list(dict.fromkeys(keywords))
 
 
 def classify_by_keywords(text: str) -> list:
@@ -258,24 +258,32 @@ def classify_by_keywords(text: str) -> list:
         text: 公司名称和经营范围的组合文本
 
     Returns:
-        匹配的股票类型列表
+        匹配的股票类型列表（按 STOCK_TYPE_KEYWORDS 定义顺序去重）
     """
     if not text:
         return ["fundamental"]
+
+    import re
 
     text_lower = text.lower()
     matched_types = []
 
     for stock_type, keywords in STOCK_TYPE_KEYWORDS.items():
         for keyword in keywords:
-            if keyword.lower() in text_lower:
+            kw_lower = keyword.lower()
+            # 纯 ASCII 短词（如 IT/AI/IC）使用词边界匹配，避免撞进 with/air/public 等词内
+            if kw_lower.isascii() and len(kw_lower) <= 3:
+                if re.search(rf"(?<![a-z0-9]){re.escape(kw_lower)}(?![a-z0-9])", text_lower):
+                    matched_types.append(stock_type)
+                    break
+            elif kw_lower in text_lower:
                 matched_types.append(stock_type)
                 break
 
     if not matched_types:
         matched_types.append("fundamental")
 
-    return list(set(matched_types))
+    return list(dict.fromkeys(matched_types))
 
 
 # =============================================================================
