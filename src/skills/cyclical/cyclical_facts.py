@@ -54,7 +54,7 @@ def _annualize(amount: Optional[float], period: str) -> Optional[float]:
     """把期间累计额年化到 12 个月。
 
     H1 的营收/成本 × 2 = 全年口径;FY 不变。用于让不同报告期的
-    比率型指标(周转天数、产能利用率)可比。
+    比率型指标(周转天数、总资产周转率)可比。
     """
     if amount is None:
         return None
@@ -102,7 +102,8 @@ def compute_cyclical_facts(
         cost_a = _annualize(cost, p)
 
         gross_margin = (
-            (rev - cost) / rev * 100 if rev and cost and rev > 0 else None
+            (rev - cost) / rev * 100
+            if rev is not None and cost is not None and rev > 0 else None
         )
         net_margin = (
             np_ / rev * 100 if np_ is not None and rev and rev > 0 else None
@@ -112,9 +113,9 @@ def compute_cyclical_facts(
             inv / cost_a * 365
             if inv is not None and cost_a and cost_a > 0 else None
         )
-        # 产能利用率(简化:年化营收 / 总资产)
-        cap_util = (
-            rev_a / ta * 100 if rev_a is not None and ta and ta > 0 else None
+        # 总资产周转率(简化:年化营收 / 总资产)
+        asset_turnover = (
+            rev_a / ta if rev_a is not None and ta and ta > 0 else None
         )
         fa_turnover = (
             rev_a / fa if rev_a is not None and fa and fa > 0 else None
@@ -140,7 +141,7 @@ def compute_cyclical_facts(
             "毛利率(%)": _r(gross_margin),
             "净利率(%)": _r(net_margin),
             "存货周转天数": _r(inv_days),
-            "产能利用率(%)": _r(cap_util),
+            "总资产周转率(次)": _r(asset_turnover),
             "固定资产周转率(次)": _r(fa_turnover),
             "现金流健康度(倍)": _r(cash_health),
             "资本开支/营收(%)": _r(capex_intensity),
@@ -153,11 +154,10 @@ def compute_cyclical_facts(
 
     gm = col("毛利率(%)")
     inv_days_col = col("存货周转天数")
-    capex_col = col("资本开支/营收(%)")
     latest = by_year[-1] if by_year else {}
 
     gm_vals = [v for v in gm if v is not None]
-    latest_gm = gm_vals[-1] if gm_vals else None
+    latest_gm = gm[-1] if gm else None
     gm_max = max(gm_vals) if gm_vals else None
     gm_min = min(gm_vals) if gm_vals else None
     # 毛利率在历史序列中的位置(0-100,越大=越接近历史高位)
@@ -183,7 +183,7 @@ def compute_cyclical_facts(
         ),
         "资本开支/营收(%)": latest.get("资本开支/营收(%)"),
         "资本开支强度": latest.get("资本开支强度"),
-        "产能利用率(%)": latest.get("产能利用率(%)"),
+        "总资产周转率(次)": latest.get("总资产周转率(次)"),
         "现金流健康度(倍)": latest.get("现金流健康度(倍)"),
     }
 

@@ -43,7 +43,7 @@ def test_facts_by_year_has_all_columns():
     assert len(rows) == 3
     assert rows[0]["年份"] == "2024"
     for key in (
-        "毛利率(%)", "存货周转天数", "产能利用率(%)", "固定资产周转率(次)",
+        "毛利率(%)", "存货周转天数", "总资产周转率(次)", "固定资产周转率(次)",
         "现金流健康度(倍)", "资本开支/营收(%)", "资本开支强度",
     ):
         assert key in rows[0], f"逐年表缺列 {key}"
