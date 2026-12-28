@@ -1005,11 +1005,11 @@ class DatabaseConnector:
 
     def get_report_with_metrics(self, report_id: int) -> Optional[Dict[str, Any]]:
         """查询财务报告及其关联的所有财务指标"""
-        report = self.get_report(report_id)
+        report = self.get_by_id("financial_reports", report_id)
         if not report:
             return None
-        
-        metrics = self.get_metrics_by_report(report_id)
+
+        metrics = self.filter_records("financial_metrics", report=report_id)
         return {
             'report': report,
             'metrics': metrics
