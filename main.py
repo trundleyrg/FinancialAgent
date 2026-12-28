@@ -16,6 +16,7 @@ FinancialAgent 统一入口
   python main.py download <code> [year ...]       只下载年报
   python main.py parse <pdf_path>                  只解析(年报/季报都支持,期间从 PDF 推断)
   python main.py analyze <code> [year]            跑红利分析(假设已入库)
+  python main.py cyclical <code> [year]           跑周期股分析(假设数据已入库)
   python main.py run <code> [year ...]            完整流程 download→parse→分红→analyze
   python main.py dividend <code> [year ...]        只刷新分红派息公告(可独立重跑)
   python main.py qdownload <code> [year ...]      只下载季报(Q1/H1/Q3)
@@ -347,6 +348,77 @@ def run_dividend_analysis(
     return delta
 
 
+def run_cyclical_analysis(
+    stock_code: str,
+    year: int | None = None,
+    *,
+    trend_years: int = 7,
+    use_llm: bool = True,
+) -> dict:
+    """跑周期股分析(cyclical skill)。
+
+    与 ``run_dividend_analysis`` 对称:``year`` 传 None → 按**当前时间**
+    推断该分析哪一年、哪一期(见 ``resolve_analysis_period``)。
+
+    周期分析额外依赖**公司业务信息**(行业 / 主要产品 / 业务构成),
+    由 cyclical skill 自己联网抓取并缓存到 company_profile /
+    company_business_segment 两张表。
+    """
+    from src.skills import run_skill
+
+    main_logger.info("=" * 70)
+    main_logger.info("Step 4 / Cyclical analysis: %s %s", stock_code, year)
+    main_logger.info("=" * 70)
+
+    year, report_period, company_name = resolve_analysis_period(stock_code, year)
+
+    state = {
+        "company_name": company_name,
+        "company_short_name": company_name.split("股份有限公司")[0]
+        if "股份有限公司" in company_name else company_name,
+        "stock_code": stock_code,
+        "business_scope": "",
+        "report_year": year,
+        "report_period": report_period,
+        "stock_types": ["cyclical"],
+    }
+
+    if os.environ.get("NO_LLM", "0") == "1":
+        use_llm = False
+
+    llm = None
+    if use_llm:
+        try:
+            ai = AIClient({"TEMPERATURE": 0.7, "MAX_TOKENS": 16384})
+            valid, err = ai.validate_config()
+            if valid:
+                llm = ai.llm
+            else:
+                main_logger.warning("LLM 配置无效(%s),将用 code-only 模式", err)
+        except Exception as exc:
+            main_logger.warning("LLM 初始化失败:%s", exc)
+
+    try:
+        delta = run_skill("cyclical", state, llm, trend_years=trend_years)
+    except Exception as exc:
+        main_logger.error("周期分析异常: %s", exc)
+        return {"error_msg": str(exc)}
+
+    if delta.get("error_msg"):
+        main_logger.warning("skill 报错: %s", delta["error_msg"])
+        return delta
+
+    main_logger.info(
+        "周期分析完成: %s",
+        (delta.get("cyclical_analysis") or {}).get("cycle_position"),
+    )
+
+    memory_dir = Path("data") / stock_code / "memory"
+    md_files = sorted(memory_dir.glob("分析报告_周期_*.md"))
+    main_logger.info("周期报告文件: %s", [f.name for f in md_files])
+    return delta
+
+
 def refresh_dividend_events(stock_code: str, years: list[int]) -> int:
     """Step 4:拉取巨潮「权益分派」公告 → 解析派息额 → 入库 capital_change_events。
 
@@ -385,7 +457,7 @@ def full_pipeline(
     stock_code: str,
     years: list[int],
     *,
-    trend_years: int = 5,
+    trend_years: int = 7,
 ) -> None:
     """完整流程:download → parse → 分红事件刷新 → analyze。
 
@@ -490,6 +562,13 @@ def main():
             sys.exit(1)
         path = Path(sys.argv[2])
         parse_pdf_to_db(path)
+
+    elif cmd == "cyclical":
+        # python main.py cyclical 600863 [2026]
+        # 周期股分析:不给年份 → 按当前时间推断分析期(同 analyze)
+        code = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CODE
+        year = int(sys.argv[3]) if len(sys.argv) > 3 else None
+        run_cyclical_analysis(code, year)
 
     elif cmd == "analyze":
         # python main.py analyze 600285 2024

@@ -8,5 +8,5 @@ class Skill(Protocol):
     DESCRIPTION: str
     SKILL_DIR: Path
 
-    def run(self, state: Any, llm: Any) -> dict:
+    def run(self, state: Any, llm: Any, **kwargs: Any) -> dict:
         """执行 skill；返回 state delta。"""
