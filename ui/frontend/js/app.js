@@ -5,6 +5,11 @@
 // API Base URL
 const API_BASE = '/api';
 
+function escapeHtml(value) {
+    const chars = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+    return String(value).replace(/[&<>"']/g, ch => chars[ch]);
+}
+
 // State
 const state = {
     currentTab: 'parser',
@@ -72,10 +77,18 @@ function initEventListeners() {
     elements.processBtn?.addEventListener('click', processPdf);
 
     // Query controls
-    elements.dbTypeSelect?.addEventListener('change', (e) => state.dbType = e.target.value);
-    elements.queryDbType?.addEventListener('change', (e) => {
-        state.dbType = e.target.value;
-        loadQueryOptions();
+    for (const select of [elements.dbTypeSelect, elements.queryDbType]) {
+        select?.addEventListener('change', e => {
+            state.dbType = e.target.value;
+            elements.dbTypeSelect.value = elements.queryDbType.value = state.dbType;
+            state.selectedCompany = state.selectedPeriod = '';
+            state.selectedYear = null;
+            elements.periodSelect.innerHTML = '<option value="">选择报告周期</option>';
+            loadQueryOptions();
+        });
+    }
+    elements.periodSelect?.addEventListener('change', e => {
+        state.selectedPeriod = e.target.value;
     });
     elements.companySelect?.addEventListener('change', handleCompanyChange);
     elements.yearSelect?.addEventListener('change', handleYearChange);
@@ -130,35 +143,31 @@ function handleFileSelect(e) {
 }
 
 function handleFile(file) {
+    state.file = null;
     if (!file.name.toLowerCase().endsWith('.pdf')) {
         showAlert('parser-result', 'error', '只支持PDF文件');
         return;
     }
 
     elements.uploadArea.querySelector('.file-upload-text').textContent = `已选择: ${file.name}`;
-    elements.uploadArea.dataset.file = 'selected';
+    state.file = file;
 }
 
 async function processPdf() {
-    const file = elements.fileInput?.files[0];
-
+    const file = state.file;
     if (!file) {
-        const uploadAreaHasFile = elements.uploadArea?.dataset.file === 'selected';
-        if (!uploadAreaHasFile) {
-            showAlert('parser-result', 'error', '请先选择PDF文件');
-            return;
-        }
+        showAlert('parser-result', 'error', '请先选择PDF文件');
+        return;
     }
 
     showLoading('parser', true);
     hideAlert('parser-result');
 
     const formData = new FormData();
-    formData.append('file', file || elements.fileInput.files[0]);
-    formData.append('db_type', state.dbType);
+    formData.append('file', file);
 
     try {
-        const response = await fetch(`${API_BASE}/pdf/upload`, {
+        const response = await fetch(`${API_BASE}/pdf/upload?db_type=${encodeURIComponent(state.dbType)}`, {
             method: 'POST',
             body: formData
         });
@@ -190,23 +199,23 @@ function displayParserResult(result) {
             <div class="info-grid">
                 <div class="info-item">
                     <div class="info-label">公司名称</div>
-                    <div class="info-value">${info.company_name || '-'}</div>
+                    <div class="info-value">${escapeHtml(info.company_name || '-')}</div>
                 </div>
                 <div class="info-item">
                     <div class="info-label">公司简称</div>
-                    <div class="info-value">${info.company_short_name || '-'}</div>
+                    <div class="info-value">${escapeHtml(info.company_short_name || '-')}</div>
                 </div>
                 <div class="info-item">
                     <div class="info-label">股票代码</div>
-                    <div class="info-value">${info.stock_code || '-'}</div>
+                    <div class="info-value">${escapeHtml(info.stock_code || '-')}</div>
                 </div>
                 <div class="info-item">
                     <div class="info-label">报告年份</div>
-                    <div class="info-value">${info.report_year || '-'}</div>
+                    <div class="info-value">${escapeHtml(info.report_year || '-')}</div>
                 </div>
                 <div class="info-item">
                     <div class="info-label">报告期间</div>
-                    <div class="info-value">${info.report_period || 'FY'}</div>
+                    <div class="info-value">${escapeHtml(info.report_period || 'FY')}</div>
                 </div>
                 <div class="info-item">
                     <div class="info-label">提取表格数</div>
@@ -235,11 +244,11 @@ function displayParserResult(result) {
         result.tables.forEach(table => {
             tablesHtml += `
                 <tr>
-                    <td>${table.table_name}</td>
-                    <td>${table.row_count}</td>
-                    <td>${table.col_count}</td>
-                    <td>${table.page_range}</td>
-                    <td>${table.unit || '-'}</td>
+                    <td>${escapeHtml(table.table_name)}</td>
+                    <td>${escapeHtml(table.row_count)}</td>
+                    <td>${escapeHtml(table.col_count)}</td>
+                    <td>${escapeHtml(table.page_range)}</td>
+                    <td>${escapeHtml(table.unit || '-')}</td>
                 </tr>
             `;
         });
@@ -254,10 +263,11 @@ function displayParserResult(result) {
     if (result.download_urls && result.download_urls.length > 0) {
         let linksHtml = '<div class="download-links">';
         result.download_urls.forEach((url, index) => {
+            if (!/^\/api\/files\/[^/\\]+\.xlsx$/i.test(url)) return;
             const tableName = result.tables[index]?.table_name || `表格${index + 1}`;
             linksHtml += `
-                <a href="${url}" class="download-link" download>
-                    ⬇️ ${tableName}
+                <a href="${escapeHtml(url)}" class="download-link" download>
+                    ⬇️ ${escapeHtml(tableName)}
                 </a>
             `;
         });
@@ -271,7 +281,7 @@ function displayParserResult(result) {
 // Query Functions
 async function loadQueryOptions() {
     try {
-        const response = await fetch(`${API_BASE}/database/options?db_type=${state.dbType}`);
+        const response = await fetch(`${API_BASE}/database/options?db_type=${encodeURIComponent(state.dbType)}`);
         const data = await response.json();
 
         state.companies = data.companies || [];
@@ -290,7 +300,7 @@ function populateCompanySelect() {
 
     let html = '<option value="">选择公司</option>';
     state.companies.forEach(company => {
-        html += `<option value="${company.value}">${company.label}</option>`;
+        html += `<option value="${escapeHtml(company.value)}">${escapeHtml(company.label)}</option>`;
     });
     elements.companySelect.innerHTML = html;
 }
@@ -300,7 +310,7 @@ function populateYearSelect() {
 
     let html = '<option value="">选择年份</option>';
     state.years.forEach(year => {
-        html += `<option value="${year.value}">${year.label}</option>`;
+        html += `<option value="${escapeHtml(year.value)}">${escapeHtml(year.label)}</option>`;
     });
     elements.yearSelect.innerHTML = html;
 }
@@ -328,7 +338,7 @@ async function handleYearChange(e) {
 async function loadPeriods() {
     try {
         const response = await fetch(
-            `${API_BASE}/database/periods?stock_code=${state.selectedCompany}&year=${state.selectedYear}&db_type=${state.dbType}`
+            `${API_BASE}/database/periods?stock_code=${encodeURIComponent(state.selectedCompany)}&year=${encodeURIComponent(state.selectedYear)}&db_type=${encodeURIComponent(state.dbType)}`
         );
         const data = await response.json();
 
@@ -336,7 +346,7 @@ async function loadPeriods() {
 
         let html = '<option value="">选择报告周期</option>';
         state.periods.forEach(period => {
-            html += `<option value="${period.value}">${period.label}</option>`;
+            html += `<option value="${escapeHtml(period.value)}">${escapeHtml(period.label)}</option>`;
         });
         elements.periodSelect.innerHTML = html;
 
@@ -356,7 +366,7 @@ async function queryData() {
 
     try {
         const response = await fetch(
-            `${API_BASE}/database/data?stock_code=${state.selectedCompany}&year=${state.selectedYear}&period=${state.selectedPeriod}&db_type=${state.dbType}`
+            `${API_BASE}/database/data?stock_code=${encodeURIComponent(state.selectedCompany)}&year=${encodeURIComponent(state.selectedYear)}&period=${encodeURIComponent(state.selectedPeriod)}&db_type=${encodeURIComponent(state.dbType)}`
         );
 
         if (!response.ok) {
@@ -387,19 +397,19 @@ function displayQueryResult(data) {
             <div class="info-grid">
                 <div class="info-item">
                     <div class="info-label">公司名称</div>
-                    <div class="info-value">${report.company_name}</div>
+                    <div class="info-value">${escapeHtml(report.company_name)}</div>
                 </div>
                 <div class="info-item">
                     <div class="info-label">股票代码</div>
-                    <div class="info-value">${report.stock_code}</div>
+                    <div class="info-value">${escapeHtml(report.stock_code)}</div>
                 </div>
                 <div class="info-item">
                     <div class="info-label">报告年份</div>
-                    <div class="info-value">${report.report_year}</div>
+                    <div class="info-value">${escapeHtml(report.report_year)}</div>
                 </div>
                 <div class="info-item">
                     <div class="info-label">报告周期</div>
-                    <div class="info-value">${report.report_period}</div>
+                    <div class="info-value">${escapeHtml(report.report_period)}</div>
                 </div>
             </div>
         </div>
@@ -422,7 +432,7 @@ function displayQueryResult(data) {
 function displayFinancialTable(title, data) {
     let html = `
         <div class="card section">
-            <h3 class="card-header">${title}</h3>
+            <h3 class="card-header">${escapeHtml(title)}</h3>
             <div class="table-container">
                 <table class="data-table financial-table">
                     <tbody>
@@ -436,8 +446,8 @@ function displayFinancialTable(title, data) {
 
         html += `
             <tr>
-                <td>${label}</td>
-                <td class="amount ${value >= 0 ? 'positive' : 'negative'}">${displayValue}</td>
+                <td>${escapeHtml(label)}</td>
+                <td class="amount ${typeof value !== 'number' ? '' : value >= 0 ? 'positive' : 'negative'}">${escapeHtml(displayValue)}</td>
             </tr>
         `;
     }
@@ -494,7 +504,7 @@ function showAlert(elementId, type, message) {
     const element = document.getElementById(elementId);
     if (!element) return;
 
-    element.innerHTML = `<div class="alert alert-${type}">${message}</div>`;
+    element.innerHTML = `<div class="alert alert-${escapeHtml(type)}">${escapeHtml(message)}</div>`;
     element.style.display = 'block';
 }
 
