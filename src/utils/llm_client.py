@@ -7,17 +7,21 @@ AI 客户端模块
 """
 
 import os
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+import time
+from typing import Any, Dict, List
 
-from dotenv import load_dotenv
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableLambda
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, AIMessage
 
-# 加载 .env 文件（项目根目录）
-_env_path = Path(__file__).parent.parent.parent / ".env"
-if _env_path.exists():
-    load_dotenv(_env_path)
+from src.config import (
+    DEFAULT_LLM_MAX_RETRIES,
+    DEFAULT_LLM_MAX_TOKENS,
+    DEFAULT_LLM_MODEL,
+    DEFAULT_LLM_RETRY_DELAY,
+    DEFAULT_LLM_TEMPERATURE,
+    DEFAULT_LLM_TIMEOUT,
+)
 
 
 class AIClient:
@@ -38,18 +42,17 @@ class AIClient:
                 - TIMEOUT: 请求超时时间（秒）
                 - MAX_RETRIES: 最大重试次数
         """
-        self.model_name = config.get("MODEL") or os.environ.get("MODEL", "gpt-3.5-turbo")
+        self.model_name = config.get("MODEL") or os.environ.get("MODEL", DEFAULT_LLM_MODEL)
         self.api_key = config.get("API_KEY") or os.environ.get("API_KEY", "")
         self.api_base = config.get("API_BASE") or os.environ.get("AI_API_BASE", "")
-        self.temperature = config.get("TEMPERATURE", 0.7)
-        # 默认 16384 — MiniMax M3.1-Flash-Preview 是 reasoning model，
-        # completion_tokens 里 reasoning_tokens 与可见 content 共享同一上限；
-        # 4096/8192 下 reasoning 会耗光预算、finish_reason=length、content=0，
-        # 触发 JsonOutputParser Invalid json output。16384 是经验证能稳定
-        # 拿到 content 的下限。普通 chat model 可以传更小的 MAX_TOKENS 覆盖。
-        self.max_tokens = config.get("MAX_TOKENS", 16384)
-        self.timeout = config.get("TIMEOUT", 120)
-        self.max_retries = config.get("MAX_RETRIES", 3)
+        self.temperature = config.get("TEMPERATURE", DEFAULT_LLM_TEMPERATURE)
+        # 推理模型（如部分 reasoning chat model）的 reasoning_tokens 与可见 content
+        # 共享上限，较低上限可能耗尽预算导致 finish_reason=length、content 为空。
+        # 普通模型可通过 config["MAX_TOKENS"] 覆盖。
+        self.max_tokens = config.get("MAX_TOKENS", DEFAULT_LLM_MAX_TOKENS)
+        self.timeout = config.get("TIMEOUT", DEFAULT_LLM_TIMEOUT)
+        self.max_retries = config.get("MAX_RETRIES", DEFAULT_LLM_MAX_RETRIES)
+        self.retry_delay = config.get("RETRY_DELAY", DEFAULT_LLM_RETRY_DELAY)
 
         # 初始化 LangChain ChatOpenAI 客户端
         self._init_llm()
@@ -73,27 +76,21 @@ class AIClient:
             llm_params["base_url"] = self.api_base
 
         base_llm = ChatOpenAI(**llm_params)
-        # 包装 self.llm：MiniMax M3.1-Flash-Preview 偶发空响应；
-        # RunnableLambda 让 chain (prompt | llm | parser) 在 invoke 时自动重试。
-        from langchain_core.runnables import RunnableLambda
-        import time
-        max_retries = 3
+        # 仅对“成功返回但 content 为空”做有限重试；网络/瞬态异常已由
+        # ChatOpenAI(max_retries=self.max_retries) 处理，避免多层重试叠加放大请求数。
+        empty_max_retries = max(0, int(self.max_retries))
+        retry_delay = float(self.retry_delay)
 
         def _retry_invoke(messages, **kwargs):
             last_resp = None
-            for attempt in range(max_retries + 1):
-                try:
-                    resp = base_llm.invoke(messages, **kwargs)
-                    content = getattr(resp, "content", "") or ""
-                    if content:
-                        return resp
-                    last_resp = resp
-                except Exception as exc:
-                    last_resp = exc
-                    if attempt == max_retries:
-                        raise
-                if attempt < max_retries:
-                    time.sleep(1.0)
+            for attempt in range(empty_max_retries + 1):
+                resp = base_llm.invoke(messages, **kwargs)
+                content = getattr(resp, "content", "") or ""
+                if content:
+                    return resp
+                last_resp = resp
+                if attempt < empty_max_retries and retry_delay > 0:
+                    time.sleep(retry_delay)
             return last_resp
 
         self.llm = RunnableLambda(_retry_invoke)
@@ -114,10 +111,7 @@ class AIClient:
                 - stop: 停止词列表
 
         Returns:
-            str: AI 响应内容
-
-        Raises:
-            Exception: API 调用失败时抛出异常
+            str: AI 响应内容；调用失败或超时时返回错误提示字符串，空响应返回 ""。
         """
         # 将字典格式的消息转换为 LangChain 消息对象
         langchain_messages = self._convert_messages(messages)
@@ -131,29 +125,17 @@ class AIClient:
         if "stop" in kwargs:
             call_params["stop"] = kwargs["stop"]
 
-        # 调用 LangChain LLM；空响应时重试（MiniMax M3.1-Flash-Preview
-        # 偶发返回空 — 冷启动 / 上游临时问题）
-        max_empty_retries = 3
-        for attempt in range(max_empty_retries + 1):
-            try:
-                response = self.llm.invoke(langchain_messages, **call_params)
-                content = response.content if hasattr(response, 'content') else str(response)
-                if content:
-                    return content
-                # 空响应：等 1s 后重试
-                if attempt < max_empty_retries:
-                    import time
-                    time.sleep(1.0)
-                    continue
-                return ""
-            except TimeoutError as e:
-                return f"请求超时，请稍后重试: {str(e)}"
-            except Exception as e:
-                error_msg = str(e)
-                if "timeout" in error_msg.lower() or "timed out" in error_msg.lower():
-                    return f"请求超时，请稍后重试: {error_msg}"
-                return f"AI 调用失败: {error_msg}"
-        return ""
+        try:
+            response = self.llm.invoke(langchain_messages, **call_params)
+            content = response.content if hasattr(response, "content") else str(response)
+            return content or ""
+        except TimeoutError as e:
+            return f"请求超时，请稍后重试: {str(e)}"
+        except Exception as e:
+            error_msg = str(e)
+            if "timeout" in error_msg.lower() or "timed out" in error_msg.lower():
+                return f"请求超时，请稍后重试: {error_msg}"
+            return f"AI 调用失败: {error_msg}"
 
     def _convert_messages(self, messages: List[Dict[str, str]]) -> List[BaseMessage]:
         """
@@ -205,10 +187,10 @@ class AIClient:
 if __name__ == "__main__":
     # 创建 AI 模型实例
     ai_client = AIClient({
-        "TEMPERATURE": 0.7,
-        "MAX_TOKENS": 4096,
-        "TIMEOUT": 120,
-        "MAX_RETRIES": 3
+        "TEMPERATURE": DEFAULT_LLM_TEMPERATURE,
+        "MAX_TOKENS": DEFAULT_LLM_MAX_TOKENS,
+        "TIMEOUT": DEFAULT_LLM_TIMEOUT,
+        "MAX_RETRIES": DEFAULT_LLM_MAX_RETRIES,
     })
     res = ai_client.chat([
         {"role": "system", "content": "You are a helpful assistant."},
