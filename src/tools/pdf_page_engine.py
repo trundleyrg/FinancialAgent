@@ -181,7 +181,7 @@ class PdfPageEngine:
         header_lines = self._header_lines_above(text_blocks, table_y_top)
 
         # 当header_lines为空时，取上一页最下面的五行文本作为header_lines
-        if not header_lines and page_num > 1:
+        if not header_lines and page_num > 0:
             pre_text_blocks = self.get_text_blocks(page_num - 1)
             header_lines = self._header_lines_above(pre_text_blocks, float("inf"))
 
