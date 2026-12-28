@@ -13,6 +13,7 @@ DEFAULT_CSV_PATH = Path("data/db/a_share_code_name.csv")
 class AShareCodeLookup:
     def __init__(self, csv_path: Path | str = DEFAULT_CSV_PATH) -> None:
         df = pd.read_csv(csv_path, dtype={"code": str}, encoding="utf-8")
+        df = df.dropna(subset=["name", "code"]).copy()
         df["name"] = df["name"].astype(str).str.replace(" ", "", regex=False)
         self._df = df
         self._path = Path(csv_path)
@@ -35,10 +36,8 @@ class AShareCodeLookup:
             return str(matches.iloc[0]["code"])
         if len(matches) > 1:
             return ""
-        starts = self._df[
-            self._df["name"].str.startswith(name)
-            | self._df["name"].str.startswith(short_name)
-        ]
+        prefixes = tuple(v for v in (name, short_name) if v)
+        starts = self._df[self._df["name"].str.startswith(prefixes, na=False)]
         if len(starts) == 1:
             return str(starts.iloc[0]["code"])
         return ""
