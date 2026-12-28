@@ -8,6 +8,7 @@
 from typing import Callable, Dict, Any
 import logging
 
+from src.config import DEFAULT_AVAILABILITY_YEARS
 from src.graph.state import FinancialState
 from src.tools.stock_type_config import classify_by_keywords
 from src.tools.db_tools import check_company_data_availability
@@ -20,7 +21,7 @@ from src.utils.logger import manager
 logger = logging.getLogger("Agent.Coordinator")
 
 
-def create_check_data_availability_node(years: int = 10) -> Callable:
+def create_check_data_availability_node(years: int = DEFAULT_AVAILABILITY_YEARS) -> Callable:
     """
     创建数据可用性检查节点
 
@@ -70,13 +71,7 @@ def create_check_data_availability_node(years: int = 10) -> Callable:
 
         except Exception as e:
             logger.error(f"检查数据可用性失败: {e}")
-            return {
-                "data_availability": {
-                    "has_data": False,
-                    "error": str(e)
-                },
-                "status": "processing"  # 继续执行，让后续节点处理
-            }
+            raise
 
     return check_data_availability_node
 
@@ -110,15 +105,15 @@ def create_parse_pdf_node() -> Callable:
 
         try:
             extractor = PDFChapterExtractor(pdf_path)
-
-            # 提取公司信息
-            company_name, company_short_name, stock_code, report_year, report_period = \
-                extractor.get_company_info()
-
-            # 提取所有章节内容
-            raw_content = extractor.extract_all_chapters()
-
-            extractor.close()
+            try:
+                # 提取公司信息
+                company_name, company_short_name, stock_code, report_year, report_period = (
+                    extractor.get_company_info()
+                )
+                # 提取所有章节内容
+                raw_content = extractor.extract_all_chapters()
+            finally:
+                extractor.close()
 
             logger.info(f"PDF 解析完成: {company_name} ({stock_code}) {report_year} {report_period}")
 
@@ -169,11 +164,11 @@ def create_extract_financial_data_node() -> Callable:
 
         try:
             extractor = PDFChapterExtractor(pdf_path)
-
-            # 提取主要财务报表
-            main_tables = extractor.extract_main_tables()
-
-            extractor.close()
+            try:
+                # 提取主要财务报表
+                main_tables = extractor.extract_main_tables()
+            finally:
+                extractor.close()
 
             # 将 TableWithHeader 转换为字典列表
             structured_data = []
