@@ -13,8 +13,7 @@ def ui_service(monkeypatch):
     svc.db = fake
     svc._reports = ReportRepository(fake)
     svc._statements = StatementRepository(fake)
-    db_service.DatabaseService._companies_cache = None
-    db_service.DatabaseService._years_cache = None
+    db_service.DatabaseService.invalidate_cache()
     return svc, fake
 
 
