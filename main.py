@@ -46,7 +46,7 @@ from src.utils.llm_client import AIClient
 from src.utils.logger import main_logger
 
 # 默认 demo 数据(以 600285 羚锐制药 2024 年报为参考流程)
-DEFAULT_CODE = "600285"
+
 DEFAULT_YEAR = 2024
 
 # 非年报的报告类型(季报/半年报)。年报文件名为 `{简称}_{代码}_{年}.pdf`,
@@ -299,8 +299,7 @@ def run_dividend_analysis(
 
     state = {
         "company_name": company_name,
-        "company_short_name": company_name.split("股份有限公司")[0]
-            if "股份有限公司" in company_name else company_name,
+        "company_short_name": company_name,
         "stock_code": stock_code,
         "business_scope": "",
         "report_year": year,
@@ -374,8 +373,7 @@ def run_cyclical_analysis(
 
     state = {
         "company_name": company_name,
-        "company_short_name": company_name.split("股份有限公司")[0]
-        if "股份有限公司" in company_name else company_name,
+        "company_short_name": company_name,
         "stock_code": stock_code,
         "business_scope": "",
         "report_year": year,
@@ -541,17 +539,15 @@ def save_periodic_kpi(pdf_path: Path, parsed: dict) -> None:
 # ──────────────────────────────────────────────────────────────────────────────
 
 def main():
-    if len(sys.argv) < 2:
-        # 默认:600285 跑全流程
-        main_logger.info("默认参数:stock=%s, year=%s", DEFAULT_CODE, DEFAULT_YEAR)
-        full_pipeline(DEFAULT_CODE, [DEFAULT_YEAR])
+    if len(sys.argv) < 3:
+        print(__doc__)
         return
 
     cmd = sys.argv[1]
 
     if cmd == "download":
         # python main.py download 600285 2024 [2023]
-        code = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CODE
+        code = sys.argv[2]
         years = [int(y) for y in sys.argv[3:]] if len(sys.argv) > 3 else [DEFAULT_YEAR]
         download_annual_reports(code, years)
 
@@ -566,7 +562,7 @@ def main():
     elif cmd == "cyclical":
         # python main.py cyclical 600863 [2026]
         # 周期股分析:不给年份 → 按当前时间推断分析期(同 analyze)
-        code = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CODE
+        code = sys.argv[2]
         year = int(sys.argv[3]) if len(sys.argv) > 3 else None
         run_cyclical_analysis(code, year)
 
@@ -574,34 +570,34 @@ def main():
         # python main.py analyze 600285 2024
         # 不给年份 → 按当前时间推断分析哪一年、哪一期
         # (见 src/tools/report_period.py),窗口默认往前 7 年
-        code = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CODE
+        code = sys.argv[2]
         year = int(sys.argv[3]) if len(sys.argv) > 3 else None
         run_dividend_analysis(code, year)
 
     elif cmd == "qdownload":
         # python main.py qdownload 600285 2025 2024
         # 下载季报(Q1/H1/Q3)—— 季报在报告当年发布
-        code = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CODE
+        code = sys.argv[2]
         years = [int(y) for y in sys.argv[3:]] if len(sys.argv) > 3 else [DEFAULT_YEAR]
         download_periodic_reports(code, years)
 
     elif cmd == "qrun":
         # python main.py qrun 600285 2025 2024
         # 季报完整流程 download → parse
-        code = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CODE
+        code = sys.argv[2]
         years = [int(y) for y in sys.argv[3:]] if len(sys.argv) > 3 else [DEFAULT_YEAR]
         quarterly_pipeline(code, years)
 
     elif cmd == "dividend":
         # python main.py dividend 600285 2020 2021 2022 2023 2024
         # 拉取巨潮「权益分派」公告 + 解析 PDF 派息额 + 入库 capital_change_events
-        code = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CODE
+        code = sys.argv[2]
         years = [int(y) for y in sys.argv[3:]] if len(sys.argv) > 3 else [DEFAULT_YEAR]
         refresh_dividend_events(code, years)
 
     elif cmd == "run":
         # python main.py run 600285 2024 2023
-        code = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CODE
+        code = sys.argv[2]
         years = [int(y) for y in sys.argv[3:]] if len(sys.argv) > 3 else [DEFAULT_YEAR]
         full_pipeline(code, years)
 
