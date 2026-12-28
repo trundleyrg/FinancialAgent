@@ -27,10 +27,6 @@ from src.graph.coordinator_nodes import (
     create_save_to_database_node,
     fetch_capital_changes_node,
 )
-from src.tools.stock_type_config import (
-    STOCK_TYPES,
-    classify_by_keywords,
-)
 from src.graph.propagation import Propagator
 
 logger = logging.getLogger("Graph")
@@ -72,7 +68,7 @@ def create_financial_agent_graph(llm: Any) -> StateGraph:
         llm: LLM 实例，将传递给分析 Agent
 
     Returns:
-        编译后的 StateGraph
+        未编译的 StateGraph（调用方需 .compile() 或使用 compile_graph()）
     """
     # 创建 StateGraph
     graph = StateGraph(FinancialState)
@@ -225,7 +221,7 @@ class FinancialAgentsGraph:
             return run_skill("summary", state, self.llm)
         return node
 
-    def _build_graph(self) -> StateGraph:
+    def _build_graph(self) -> Any:
         """构建状态图"""
         workflow = StateGraph(FinancialState)
 
@@ -239,19 +235,18 @@ class FinancialAgentsGraph:
         # 设置入口点
         workflow.set_entry_point("intent_classification")
 
-        # 定义条件路由函数（返回目标节点名称字符串，而非布尔值）
-        def route_based_on_stock_types(state: FinancialState) -> str:
+        # 定义条件路由函数（返回单个目标节点或目标节点列表实现多路并行）
+        def route_based_on_stock_types(state: FinancialState) -> List[str]:
             """根据 stock_types 决定走哪条或多条路径"""
             stock_types = state.get("stock_types", [])
-            routes = []
+            routes: List[str] = []
             if "cyclical" in stock_types:
                 routes.append("cyclical")
             if "dividend" in stock_types:
                 routes.append("dividend")
             if "fundamental" in stock_types or (not any(t in stock_types for t in ["cyclical", "dividend"])):
                 routes.append("fundamental")
-            # 返回第一个路由目标；多路由通过条件边并行触发
-            return routes[0] if routes else "fundamental"
+            return routes or ["fundamental"]
 
         # 使用条件边实现多选判断
         workflow.add_conditional_edges(
