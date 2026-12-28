@@ -20,6 +20,7 @@ from src.tools.calculation_tools import (
 from src.tools.db_tools import get_all_financial_data
 from src.tools.market_data_tool import get_stock_market_data
 from src.tools.skill_result_writer import save_skill_result
+from src.tools.valuation_fetcher import load_valuation_percentile
 
 logger = logging.getLogger("Skills.Fundamental")
 
@@ -61,13 +62,13 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
         # 1. 获取财务数据
         financial_data = get_all_financial_data(
             company_name=company_name,
+            stock_code=stock_code,
             year=report_year,
             period=report_period,
         )
 
         balance_sheet = financial_data.get("balance_sheet", {})
         income_statement = financial_data.get("income_statement", {})
-        cash_flow = financial_data.get("cash_flow", {})
 
         # 2. 计算分析指标
         profitability = calculate_profitability(income_statement, balance_sheet)
@@ -77,6 +78,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
         # 获取上年数据用于同比增长率计算
         previous_data = get_all_financial_data(
             company_name=company_name,
+            stock_code=stock_code,
             year=report_year - 1,
             period=report_period,
         )
@@ -84,10 +86,24 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             financial_data, previous_data if any(previous_data.values()) else None,
         )
 
-        # 3. 获取市场估值数据（PE、PB、股价）
+        # 3. 获取市场估值数据（优先读 valuation_fetcher 快照，回退 market_data）
         market_data: Dict[str, Any] = {}
+        pe_ratio: float = 0.0
+        pb_ratio: float = 0.0
+        current_price: float = 0.0
+        market_cap: float = 0.0
         if stock_code:
-            market_data = get_stock_market_data(stock_code)
+            snap = load_valuation_percentile(stock_code) or {}
+            pe_ratio = snap.get("pe_ttm") or 0.0
+            pb_ratio = snap.get("pb") or 0.0
+            current_price = snap.get("close_price") or 0.0
+            market_cap = snap.get("total_market_cap") or 0.0
+            market_data = get_stock_market_data(stock_code) or {}
+            history = market_data.get("pe_pb_history") or []
+            if history and isinstance(history[-1], dict):
+                latest = history[-1]
+                pb_ratio = pb_ratio or latest.get("pb") or 0.0
+                current_price = current_price or latest.get("close") or 0.0
 
         analysis_metrics = {
             "profitability": profitability,
@@ -95,10 +111,10 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             "solvency": solvency,
             "growth": growth,
             "market_valuation": {
-                "pe_ratio": market_data.get("pe_ratio", 0.0),
-                "pb_ratio": market_data.get("pb_ratio", 0.0),
-                "current_price": market_data.get("current_price", 0.0),
-                "market_cap": market_data.get("market_cap", 0.0),
+                "pe_ratio": pe_ratio,
+                "pb_ratio": pb_ratio,
+                "current_price": current_price,
+                "market_cap": market_cap,
             },
         }
 
