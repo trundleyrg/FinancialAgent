@@ -1681,6 +1681,7 @@ def filter_table_by_period(
         bbox=table_obj.bbox,
         is_merged=table_obj.is_merged,
         unit=table_obj.unit,
+        currency=getattr(table_obj, "currency", ""),
     )
 
     db_logger.info(
