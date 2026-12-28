@@ -1,6 +1,6 @@
 # FinancialAgent/graph/propagation.py
 
-from typing import Dict, Any, List, Optional, Callable
+from typing import Any, Dict, List, Optional
 from src.graph.state import FinancialState
 
 
@@ -70,6 +70,10 @@ class Propagator:
             status="pending",
             error_msg=None,
             record_id=None,
+
+            # 股本变动事件数据
+            capital_changes_fetched=None,
+            capital_changes_count=None,
         )
 
     def get_graph_args(
