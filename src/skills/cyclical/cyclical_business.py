@@ -215,15 +215,14 @@ _DRIVER_KEYWORDS: List[Tuple[str, Dict[str, str]]] = sorted(
 def match_cycle_driver(product_name: Optional[str]) -> Optional[Dict[str, str]]:
     """产品名 → 周期驱动变量(命中映射表才返回)。
 
-    匹配方式:关键词作为子串出现在产品名里(「液铝」「铝锭」「电解铝」都能
-    命中「铝」;「无烟煤」「贫瘦煤」都能命中「煤炭」/「无烟煤」)。
+    多字关键词优先，单字仅允许完整产品名匹配。
     没命中返回 None —— 让 LLM 自己判断,别假装知道。
     """
     if not product_name:
         return None
     name = str(product_name).strip()
     for keyword, info in _DRIVER_KEYWORDS:
-        if keyword in name:
+        if keyword == name or (len(keyword) > 1 and keyword in name):
             return {"matched_keyword": keyword, **info}
     return None
 
