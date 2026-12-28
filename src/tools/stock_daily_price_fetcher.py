@@ -107,6 +107,13 @@ def _fetch_closes_from_value_em(
         return None
     out = df[[date_col, close_col]].copy()
     out.columns = ["日期", "收盘"]
+    dates = pd.to_datetime(out["日期"].astype(str), errors="coerce")
+    mask = dates.notna()
+    if start_date:
+        mask &= dates >= pd.Timestamp(start_date)
+    if end_date:
+        mask &= dates <= pd.Timestamp(end_date)
+    out = out.loc[mask]
     return out
 
 
@@ -282,10 +289,10 @@ def load_daily_prices(
     params: List[Any] = [code]
     if start_date:
         sql += " AND trade_date >= ?"
-        params.append(start_date if "-" in str(start_date) else str(start_date))
+        params.append(pd.Timestamp(start_date).date())
     if end_date:
         sql += " AND trade_date <= ?"
-        params.append(end_date if "-" in str(end_date) else str(end_date))
+        params.append(pd.Timestamp(end_date).date())
     sql += " ORDER BY trade_date"
     rows = conn.execute(sql, params).fetchall()
     return [
