@@ -175,8 +175,8 @@ def parse_pdf_to_db(pdf_path: Path) -> dict[str, int]:
 
         main_tables = extractor.extract_main_tables()
 
-        # 保存到 Excel(便于人工检查)
-        excel_base = f"./data/excel/{company_short_name}_{report_year}"
+        # 保存到 Excel(便于人工检查，带上 report_period 避免多期次互相覆盖)
+        excel_base = f"./data/excel/{company_short_name}_{report_year}_{report_period}"
         os.makedirs(excel_base, exist_ok=True)
         for table_name, table_obj in main_tables.items():
             # 防御性:fallback 偶发返非 TableWithHeader 类型(如 600285 2020 PDF 的"股份变动情况")
