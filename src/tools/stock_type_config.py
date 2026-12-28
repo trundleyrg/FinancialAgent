@@ -26,9 +26,6 @@
 STOCK_TYPES = [
     "cyclical",    # 周期股
     "dividend",    # 红利股
-    "growth",      # 成长股
-    "value",       # 价值股
-    "defensive",   # 防御股
     "fundamental", # 基本面股（默认）
 ]
 
@@ -283,7 +280,7 @@ def classify_by_keywords(text: str) -> list:
     if not matched_types:
         matched_types.append("fundamental")
 
-    return list(dict.fromkeys(matched_types))
+    return list(dict.fromkeys(t if t in STOCK_TYPES else "fundamental" for t in matched_types))
 
 
 # =============================================================================

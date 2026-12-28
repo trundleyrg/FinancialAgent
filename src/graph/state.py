@@ -7,7 +7,7 @@ from operator import add
 
 
 # 股票类型枚举（与 src/tools/stock_type_config.py 保持一致）
-STOCK_TYPES = ["dividend", "cyclical", "growth", "value", "defensive", "fundamental"]
+from src.tools.stock_type_config import STOCK_TYPES
 
 
 class FinancialState(TypedDict):
