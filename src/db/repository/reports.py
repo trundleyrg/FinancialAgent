@@ -2,7 +2,10 @@
 import datetime
 from typing import Any, Dict, List
 
-from src.db.db_connector import DatabaseConnector
+from src.config import (
+    DEFAULT_AVAILABILITY_COVERAGE_THRESHOLD,
+    DEFAULT_AVAILABILITY_YEARS,
+)
 from src.db.repository.base import BaseRepository
 from src.db.repository.keys import ReportKey
 
@@ -36,7 +39,7 @@ class ReportRepository(BaseRepository):
         ]
 
     def check_data_availability(
-        self, key: ReportKey, years: int = 10
+        self, key: ReportKey, years: int = DEFAULT_AVAILABILITY_YEARS
     ) -> Dict[str, Any]:
         """替换 db_tools.check_company_data_availability。
 
@@ -50,15 +53,17 @@ class ReportRepository(BaseRepository):
             self.connector.get_company_report_years(stock_code)
             if stock_code else []
         )
-        missing_years = [y for y in required_years if y not in available_years]
-        data_coverage = len(available_years) / years if years > 0 else 0.0
+        available_set = set(available_years)
+        covered_years = [y for y in required_years if y in available_set]
+        missing_years = [y for y in required_years if y not in available_set]
+        data_coverage = len(covered_years) / years if years > 0 else 0.0
 
         return {
-            "has_data": len(available_years) >= years * 0.5,
+            "has_data": data_coverage >= DEFAULT_AVAILABILITY_COVERAGE_THRESHOLD,
             "available_years": available_years,
             "missing_years": sorted(missing_years),
             "data_coverage": round(data_coverage, 2),
-            "has_latest_year": current_year in available_years,
+            "has_latest_year": current_year in available_set,
             "required_years": required_years,
             "total_available": len(available_years),
         }
