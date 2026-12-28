@@ -181,7 +181,7 @@ class DuckDBModelAdapter:
             f"INSERT INTO {table_name} ({', '.join(columns)}) "
             f"VALUES ({', '.join(placeholders)}) RETURNING id"
         )
-        cur = self._duckdb_conn.execute(sql, list(data.values()))
+        cur = self.conn.execute(sql, list(data.values()))
         row = cur.fetchone()
         if row is None:
             raise RuntimeError(
@@ -193,13 +193,13 @@ class DuckDBModelAdapter:
         """根据id获取记录"""
         table_name = self._get_table_name(model_class)
         sql = f"SELECT * FROM {table_name} WHERE id = ?"
-        result = self.conn.execute(sql, [record_id]).fetchone()
+        cur = self.conn.execute(sql, [record_id])
+        result = cur.fetchone()
         
         if result is None:
             return None
         
-        # 获取列名
-        columns = [desc[0] for desc in self.conn.execute(sql, [record_id]).description]
+        columns = [desc[0] for desc in cur.description]
         return dict(zip(columns, result))
     
     def filter(self, model_class: Type[Model], **kwargs) -> List[Dict[str, Any]]:
@@ -208,10 +208,11 @@ class DuckDBModelAdapter:
         
         if not kwargs:
             sql = f"SELECT * FROM {table_name}"
-            result = self.conn.execute(sql).fetchall()
+            cur = self.conn.execute(sql)
+            result = cur.fetchall()
             if not result:
                 return []
-            columns = [desc[0] for desc in self.conn.execute(sql).description]
+            columns = [desc[0] for desc in cur.description]
             return [dict(zip(columns, row)) for row in result]
         
         conditions = []
@@ -221,12 +222,13 @@ class DuckDBModelAdapter:
             values.append(value)
         
         sql = f"SELECT * FROM {table_name} WHERE {' AND '.join(conditions)}"
-        result = self.conn.execute(sql, values).fetchall()
+        cur = self.conn.execute(sql, values)
+        result = cur.fetchall()
         
         if not result:
             return []
         
-        columns = [desc[0] for desc in self.conn.execute(sql, values).description]
+        columns = [desc[0] for desc in cur.description]
         return [dict(zip(columns, row)) for row in result]
     
     def update(self, model_class: Type[Model], record_id: int, **kwargs) -> bool:
