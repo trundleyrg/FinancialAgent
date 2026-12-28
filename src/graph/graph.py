@@ -83,6 +83,7 @@ def create_financial_agent_graph(llm: Any) -> StateGraph:
     graph.add_node("parse_pdf", create_parse_pdf_node())
     graph.add_node("extract_financial_data", create_extract_financial_data_node())
     graph.add_node("save_to_database", create_save_to_database_node())
+    graph.add_node("dispatch_analysis", lambda _s: {})
 
     # 添加分析 Agent 节点（cyclical / dividend / fundamental / summary 均已迁入 skill，统一通过 run_skill 分发）
     from src.skills import run_skill
@@ -101,18 +102,19 @@ def create_financial_agent_graph(llm: Any) -> StateGraph:
         "fetch_capital_changes",
         should_parse_pdf,
         {
-            "parse_pdf": "parse_pdf",       # 数据不足，需要解析 PDF
-            "run_analysis": "run_cyclical_analysis"  # 数据充足，直接分析
+            "parse_pdf": "parse_pdf",           # 数据不足，需要解析 PDF
+            "run_analysis": "dispatch_analysis" # 数据充足，直接并行分析
         }
     )
 
     # PDF 解析流程
     graph.add_edge("parse_pdf", "extract_financial_data")
     graph.add_edge("extract_financial_data", "save_to_database")
+    graph.add_edge("save_to_database", "dispatch_analysis")
 
-    # 数据保存后，并行执行两个分析
-    graph.add_edge("save_to_database", "run_cyclical_analysis")
-    graph.add_edge("save_to_database", "run_fundamental_analysis")
+    # 并行执行两个分析
+    graph.add_edge("dispatch_analysis", "run_cyclical_analysis")
+    graph.add_edge("dispatch_analysis", "run_fundamental_analysis")
 
     # 两个分析都完成后进行总结
     graph.add_edge("run_cyclical_analysis", "run_summary")
