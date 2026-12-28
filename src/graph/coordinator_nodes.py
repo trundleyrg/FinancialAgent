@@ -5,7 +5,7 @@
 这些节点负责同步操作，调用具体工具完成工作
 """
 
-from typing import Callable, Dict, Any
+from typing import Callable, Dict
 import logging
 
 from src.config import DEFAULT_AVAILABILITY_YEARS
@@ -13,7 +13,8 @@ from src.graph.state import FinancialState
 from src.tools.stock_type_config import classify_by_keywords
 from src.tools.db_tools import check_company_data_availability
 from src.tools.chapter_extractor import PDFChapterExtractor
-from src.db.db_connector import get_db
+from src.db.db_connector import get_db, save_tables_to_db
+from src.db.table_models import TableWithHeader
 from src.db import CapitalChangeEventRepository, ReportKey
 from src.tools.capital_change_fetcher import fetch_capital_change_events
 from src.utils.logger import manager
@@ -233,32 +234,35 @@ def create_save_to_database_node() -> Callable:
 
         try:
             db = get_db()
-
-            # 创建财务报告记录
-            report_id = db.create_report(
-                company_name=company_name,
-                company_short_name=company_short_name or "",
-                stock_code=stock_code or "",
-                report_year=report_year,
-                report_period=report_period or "",
-                source_file=pdf_path
-            )
-
-            # 保存每个表格的数据
+            main_tables: Dict[str, TableWithHeader] = {}
             for table_info in structured_data:
                 table_name = table_info.get("table_name")
                 table_data = table_info.get("table_data", [])
-
                 if table_name and table_data:
-                    db.save_financial_table(
-                        report_id=report_id,
-                        table_name=table_name,
+                    main_tables[table_name] = TableWithHeader(
                         table_data=table_data,
+                        header_text=table_info.get("header_text", ""),
+                        page_start_num=table_info.get("page_start_num", 0),
+                        page_end_num=table_info.get("page_end_num", 0),
+                        bbox=tuple(table_info.get("bbox", (0.0, 0.0, 0.0, 0.0))),
                         unit=table_info.get("unit", ""),
-                        currency=table_info.get("currency", "")
+                        currency=table_info.get("currency", ""),
                     )
 
-            logger.info(f"数据保存完成，记录 ID: {report_id}")
+            saved_ids = save_tables_to_db(
+                main_tables=main_tables,
+                company_name=company_name,
+                pdf_path=pdf_path or "",
+                company_short_name=company_short_name or company_name,
+                company_code=stock_code or "",
+                report_year=report_year,
+                report_period=report_period or "FY",
+                stock_code=stock_code or "",
+                db_connector=db,
+            )
+            report_id = saved_ids.get("financial_reports")
+
+            logger.info(f"数据保存完成，报告 ID: {report_id}, 表格数: {len(saved_ids)}")
 
             return {
                 "record_id": report_id,
