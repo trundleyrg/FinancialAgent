@@ -58,14 +58,6 @@ class TOCFallbackParser:
         执行 TOC 解析主流程
         :return: [[level, title, page], ...]
         """
-        # # 策略1: 查找"目录"页
-        # toc_entries = self._find_toc_page()
-        # if toc_entries:
-        #     chapter_logger.info(f"[TOC Fallback] 通过目录页解析到 {len(toc_entries)} 个条目")
-        #     self.toc = toc_entries
-        #     return self.toc
-
-        # 策略2: 扫描全文寻找章节标题
         toc_entries = self._scan_chapter_titles()
         if toc_entries:
             chapter_logger.info(f"[TOC Fallback] 通过扫描章节标题解析到 {len(toc_entries)} 个条目")
@@ -75,120 +67,6 @@ class TOCFallbackParser:
         chapter_logger.warning(f"[TOC Fallback] 无法从 PDF 中解析出 TOC")
         self.toc = []
         return self.toc
-
-    def _find_toc_page(self) -> List[Tuple[int, str, int]]:
-        """
-        查找并解析目录页
-        :return: [(level, title, page), ...] 或空列表
-        """
-        for page_num in range(min(10, len(self.doc))):
-            page = self.doc[page_num]
-            text = page.get_text()
-            text = text.lower()
-
-            # 检查是否是目录页
-            if any(kw in text for kw in ["目录", "TABLE OF CONTENTS", " CONTENTS ", "索引", "INDEX"]):
-                entries = self._parse_toc_page(page_num, text)
-                if entries:
-                    return entries
-
-        return []
-
-    def _parse_toc_page(self, page_num: int, text: str) -> List[Tuple[int, str, int]]:
-        """
-        解析目录页内容
-        :param page_num: 页码（从0开始）
-        :param text: 页面文本
-        :return: [(level, title, page), ...]
-        """
-        entries = []
-        lines = text.split('\n')
-
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-
-            entry = self._parse_toc_line(line, page_num)
-            if entry:
-                entries.append(entry)
-
-        return entries
-
-    def _parse_toc_line(self, line: str, base_page: int) -> Optional[Tuple[int, str, int]]:
-        """
-        使用正则表达式解析单行目录条目
-        支持格式:
-        - "第一节 释义" -> 1, "释义", 页码
-        - "1. 释义" -> 1, "释义", 页码
-        - "（一）释义" -> 2, "释义", 页码
-        - "第一节 债券相关情况 ........ 10" -> 1, "债券相关情况", 10
-        """
-        # 清理 line，去除首尾空白
-        line = line.strip()
-        if not line:
-            return None
-
-        # 遍历各级别正则表达式进行匹配
-        for level, pattern in self.CHAPTER_PATTERNS:
-            match = pattern.match(line)
-            if match:
-                groups = match.groups()
-
-                # 提取标题
-                if level == 1:
-                    title = groups[1].strip() if len(groups) > 1 else ""
-                    page = int(groups[2]) if len(groups) > 2 and groups[2] else self._extract_page_number(line, base_page)
-                elif level == 2:
-                    title = groups[1].strip() if len(groups) > 1 else ""
-                    page = int(groups[2]) if len(groups) > 2 and groups[2] else self._extract_page_number(line, base_page)
-                elif level == 3:
-                    title = groups[1].strip() if len(groups) > 1 else ""
-                    page = int(groups[2]) if len(groups) > 2 and groups[2] else self._extract_page_number(line, base_page)
-                elif level == 4:
-                    title = groups[1].strip() if len(groups) > 1 else ""
-                    page = int(groups[2]) if len(groups) > 2 and groups[2] else self._extract_page_number(line, base_page)
-                else:
-                    continue
-
-                if not title:
-                    return None
-
-                return (level, title, page)
-
-        return None
-
-    def _extract_page_number(self, line: str, base_page: int) -> int:
-        """
-        从目录行中提取页码
-        支持格式:
-        - "第一节 释义" -> base_page + 1 (默认偏移)
-        - "第一节 释义 10" -> 10
-        - "第一节 释义 ... 10" -> 10
-        - "1. 释义 ........................ 10" -> 10
-        """
-        # 去掉标题部分，只保留可能包含页码的后缀
-        # 匹配行末尾的数字（页码）
-        # 常见格式: " ........ 10" 或 " ... 10" 或 " 10"
-        patterns = [
-            r'[.。…\-_]{2,}\s*(\d+)\s*$',  # "........ 10" 或 ".... 10"
-            r'\s+(\d+)\s*$',                 # " 10" 结尾
-        ]
-
-        for pattern in patterns:
-            match = re.search(pattern, line)
-            if match:
-                try:
-                    page = int(match.group(1))
-                    # 验证页码合理性（1 到 文档总页数之间）
-                    if 1 <= page <= len(self.doc):
-                        return page
-                except ValueError:
-                    pass
-
-        # 如果无法提取页码，使用 base_page 作为参考估算
-        # 目录页通常是实际内容的前几页
-        return max(1, base_page)
 
     def _scan_chapter_titles(self) -> List[Tuple[int, str, int]]:
         """
@@ -233,25 +111,8 @@ class TOCFallbackParser:
         for level, pattern in self.CHAPTER_PATTERNS:
             match = pattern.match(text)
             if match:
-                groups = match.groups()
-
-                # 根据不同级别提取标题和页码
-                if level == 1:
-                    # 第一组是章节编号，第二组是标题，第三组是页码（可选）
-                    title = groups[1].strip() if len(groups) > 1 else ""
-                    page = int(groups[2]) if len(groups) > 2 and groups[2] else page_num
-                elif level == 2:
-                    title = groups[1].strip() if len(groups) > 1 else ""
-                    page = int(groups[2]) if len(groups) > 2 and groups[2] else page_num
-                elif level == 3:
-                    title = groups[1].strip() if len(groups) > 1 else ""
-                    page = int(groups[2]) if len(groups) > 2 and groups[2] else page_num
-                elif level == 4:
-                    # 第一组是编号内容，第二组是标题，第三组是页码（可选）
-                    title = groups[1].strip() if len(groups) > 1 else ""
-                    page = int(groups[2]) if len(groups) > 2 and groups[2] else page_num
-                else:
-                    continue
+                title = match.group(2).strip()
+                page = page_num
 
                 # 过滤无效标题
                 if not title or len(title) < 1:
