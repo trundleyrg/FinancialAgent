@@ -658,7 +658,8 @@ class DatabaseConnector:
         existing = self._table_columns(table_name)
         fields = model_class._meta.fields
         for field_name, field in fields.items():
-            if field_name in existing or field_name in ("id",):
+            col_name = getattr(field, "column_name", field_name)
+            if col_name in existing or field_name in ("id",):
                 continue
             if isinstance(field, AutoField):
                 continue
@@ -698,7 +699,8 @@ class DatabaseConnector:
         
         # 处理外键字段 - 使用 column_name（如 report_id）而不是字段名（如 report）
         if isinstance(field, ForeignKeyField):
-            return f"{field.column_name} INTEGER NOT NULL"
+            null_clause = "" if getattr(field, "null", False) else " NOT NULL"
+            return f"{field.column_name} INTEGER{null_clause}"
         
         # 映射字段类型
         type_mapping = {
@@ -738,7 +740,8 @@ class DatabaseConnector:
                 if field.default == datetime.now:
                     column_def += " DEFAULT CURRENT_TIMESTAMP"
             elif isinstance(field.default, str):
-                column_def += f" DEFAULT '{field.default}'"
+                escaped_default = field.default.replace("'", "''")
+                column_def += f" DEFAULT '{escaped_default}'"
             elif isinstance(field.default, (int, float)):
                 column_def += f" DEFAULT {field.default}"
         
