@@ -2,7 +2,6 @@
 PDF处理API路由
 """
 import os
-import shutil
 from pathlib import Path
 from typing import Annotated
 from fastapi import APIRouter, UploadFile, File, HTTPException, Query, BackgroundTasks, Depends
@@ -45,12 +44,12 @@ def upload_and_process_pdf(
       同步长任务会卡死其他请求）
     """
     # 检查文件类型
-    if not file.filename or not any(file.filename.endswith(ext) for ext in ALLOWED_EXTENSIONS):
+    if not file.filename or not any(file.filename.lower().endswith(ext) for ext in ALLOWED_EXTENSIONS):
         raise HTTPException(status_code=400, detail="只支持PDF文件")
 
     # 安全检查：验证文件名
     safe_filename = file.filename.replace("..", "").replace("/", "").replace("\\", "")
-    if not safe_filename.endswith(".pdf"):
+    if not safe_filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="只支持PDF文件")
 
     # 创建临时文件
@@ -61,7 +60,10 @@ def upload_and_process_pdf(
         # 保存上传的文件（使用流式写入控制内存）
         with open(file_path, "wb") as buffer:
             # 使用1MB缓冲区进行大文件优化
-            shutil.copyfileobj(file.file, buffer, length=1024 * 1024)
+            while chunk := file.file.read(1024 * 1024):
+                if buffer.tell() + len(chunk) > MAX_FILE_SIZE:
+                    raise HTTPException(413, "PDF超过大小限制")
+                buffer.write(chunk)
 
         # 处理PDF
         success, message, company_info, tables, saved_ids, download_urls = service.process_pdf(str(file_path))
@@ -110,7 +112,11 @@ def process_pdf_file(
     - 处理成功后自动清除数据库查询缓存
     - 路由为普通 def：长 CPU 任务由 FastAPI 线程池执行，不阻塞事件循环
     """
-    pdf_path = Path(file_path)
+    pdf_path = (UPLOAD_DIR / file_path).resolve()
+    if pdf_path.parent != UPLOAD_DIR.resolve():
+        raise HTTPException(403, "仅允许处理上传目录中的文件")
+    if pdf_path.is_file() and pdf_path.stat().st_size > MAX_FILE_SIZE:
+        raise HTTPException(413, "PDF超过大小限制")
 
     if not pdf_path.exists() or not pdf_path.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
