@@ -417,6 +417,7 @@ class DatabaseConnector:
             port=database_url.split(':')[-1].split('/')[0]
         )
         db.initialize(self.engine)
+        self._register_timestamp_signals()
 
     def _init_duckdb(self, database_url: str = None):
         """初始化DuckDB连接"""
@@ -456,10 +457,22 @@ class DatabaseConnector:
                 ConsolidatedIncomeStatement, ParentCompanyIncomeStatement,
                 ConsolidatedCashFlowStatement, ParentCompanyCashFlowStatement,
                 ShareStructure, CapitalChangeEvent,
+                SkillAnalysisResult, StockMarketSnapshot,
                 StockDailyPrice,
                 QuarterlyFinancialMetrics,
+                CompanyProfile, CompanyBusinessSegment,
             ]
-            self.engine.create_tables(tables, safe=True)
+            from playhouse.migrate import PostgresqlMigrator, migrate
+
+            with self.engine.atomic():
+                self.engine.create_tables(tables, safe=True)
+                migrator = PostgresqlMigrator(self.engine)
+                for model in tables:
+                    table = model._meta.table_name
+                    columns = {column.name for column in self.engine.get_columns(table)}
+                    for field in model._meta.sorted_fields:
+                        if field.column_name not in columns and not field.primary_key:
+                            migrate(migrator.add_column(table, field.column_name, field.clone()))
             db_logger.info("PostgreSQL表格创建完成")
 
     def _register_timestamp_signals(self):
@@ -777,6 +790,11 @@ class DatabaseConnector:
             'share_structure': ShareStructure,
             'capital_change_events': CapitalChangeEvent,
             'quarterly_financial_metrics': QuarterlyFinancialMetrics,
+            'skill_analysis_results': SkillAnalysisResult,
+            'stock_market_snapshot': StockMarketSnapshot,
+            'stock_daily_price': StockDailyPrice,
+            'company_profile': CompanyProfile,
+            'company_business_segment': CompanyBusinessSegment,
         }
         if table_name not in model_map:
             raise ValueError(f"未知的表名: {table_name}")
@@ -987,6 +1005,13 @@ class DatabaseConnector:
             'consolidated_cash_flow_statement',
             'parent_company_cash_flow_statement',
             'share_structure',
+            'capital_change_events',
+            'quarterly_financial_metrics',
+            'skill_analysis_results',
+            'stock_market_snapshot',
+            'stock_daily_price',
+            'company_business_segment',
+            'company_profile',
             'financial_reports',  # 最后删主表
         ]
         
@@ -1001,6 +1026,9 @@ class DatabaseConnector:
                 ConsolidatedIncomeStatement, ParentCompanyIncomeStatement,
                 ConsolidatedCashFlowStatement, ParentCompanyCashFlowStatement,
                 ShareStructure, CapitalChangeEvent,
+                QuarterlyFinancialMetrics, SkillAnalysisResult,
+                StockMarketSnapshot, StockDailyPrice,
+                CompanyBusinessSegment, CompanyProfile,
                 FinancialReport,
             ]
             self.engine.drop_tables(tables, safe=True)
