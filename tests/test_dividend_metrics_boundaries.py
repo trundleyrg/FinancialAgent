@@ -26,3 +26,22 @@ def test_fcf_distinguishes_absent_and_zero_capex(capex, fcf, coverage):
     result = extract_dividend_info(report)
     assert result["free_cash_flow"] == fcf
     assert result["fcf_coverage"] == coverage
+
+
+def test_optional_plot_dependencies_do_not_leave_invalid_png(tmp_path, monkeypatch):
+    import sys
+    from src.skills.dividend.dividend_tools import (
+        render_debt_structure_chart,
+        render_quarterly_revenue_chart,
+    )
+
+    monkeypatch.setitem(sys.modules, "matplotlib", None)
+    debt_path = tmp_path / "debt.png"
+    quarterly_path = tmp_path / "quarterly.png"
+
+    assert render_debt_structure_chart({}, debt_path) is None
+    chart, table = render_quarterly_revenue_chart({"Q1": {"2024": 8.0}}, quarterly_path)
+    assert chart is None
+    assert table.loc["Q1", "2024"] == 8.0
+    assert not debt_path.exists()
+    assert not quarterly_path.exists()

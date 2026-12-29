@@ -725,7 +725,7 @@ def run(
                 debt_png = chart_dir / f"debt_structure_{report_year}.png"
                 debt_csv = chart_dir / f"debt_structure_{report_year}.csv"
 
-                render_debt_structure_chart(
+                chart = render_debt_structure_chart(
                     debt_by_year, debt_png,
                     title=f"{company_name} - 负债结构(有息 vs 无息)",
                 )
@@ -744,9 +744,10 @@ def run(
                     })
                 debt_df = _pd.DataFrame(rows).set_index("年份")
                 debt_df.to_csv(debt_csv, index_label="年份")
-                debt_chart_path = str(debt_png)
                 debt_table_path = str(debt_csv)
-                logger.info("负债结构图已生成: %s", debt_chart_path)
+                if chart is not None:
+                    debt_chart_path = str(chart)
+                    logger.info("负债结构图已生成: %s", debt_chart_path)
             except Exception as exc:
                 logger.warning("负债结构图/表生成失败: %s", exc)
 
@@ -785,15 +786,16 @@ def run(
                         span = f"{q_years[0]}年"
                     quarterly_section_title = f"{span}季报收入变化"
 
-                    _, quarterly_table = render_quarterly_revenue_chart(
+                    chart, quarterly_table = render_quarterly_revenue_chart(
                         q_series, q_png,
                         title=f"{company_name} - {span}季报营业收入",
                     )
-                    quarterly_chart_path = str(q_png)
-                    logger.info(
-                        "季报营收图已生成: %s (%d 个报告期, %s)",
-                        quarterly_chart_path, len(q_series), span,
-                    )
+                    if chart is not None:
+                        quarterly_chart_path = str(chart)
+                        logger.info(
+                            "季报营收图已生成: %s (%d 个报告期, %s)",
+                            quarterly_chart_path, len(q_series), span,
+                        )
             except Exception as exc:
                 logger.warning("季报营收图/表生成失败: %s", exc)
 

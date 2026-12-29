@@ -465,7 +465,7 @@ def render_debt_structure_chart(
     debt_by_year: dict[str, dict[str, Any]],
     output_path: str | Path,
     title: str | None = None,
-) -> Path:
+) -> Path | None:
     """画负债结构堆叠柱图(有息 + 无息)+ 写盘 + 返路径。
 
     每根柱代表一个年份,分两段堆叠:
@@ -475,7 +475,7 @@ def render_debt_structure_chart(
     当某年 `total_liabilities` 缺失 / 0 时,该年跳过(图留白 + 表里给 NaN)。
 
     Returns:
-        output_path(Path)。失败仅 log warning,不影响 skill 整体。
+        生成的 PNG 路径。绘图库不可用时返回 None。
     """
     try:
         import matplotlib
@@ -486,8 +486,7 @@ def render_debt_structure_chart(
         _apply_cjk_font()
     except ImportError as exc:
         logger.warning("matplotlib 未安装,跳过负债结构图: %s", exc)
-        Path(output_path).write_text("", encoding="utf-8")
-        return Path(output_path)
+        return None
 
     years = sorted(debt_by_year.keys())
     if not years:
@@ -1079,7 +1078,7 @@ def render_quarterly_revenue_chart(
     series: Dict[str, Dict[str, float]],
     output_path: str | Path,
     title: Optional[str] = None,
-) -> tuple[Path, pd.DataFrame]:
+) -> tuple[Path | None, pd.DataFrame]:
     """画「近两年季报营业收入」分组柱状图,并返回配套宽表。
 
     图形语义:X 轴 = 报告期(Q1/H1/Q3),每个报告期一组柱,每年一根 ——
@@ -1093,7 +1092,7 @@ def render_quarterly_revenue_chart(
 
     Returns:
         (chart_path, table):
-        - chart_path: PNG 路径(Path)
+        - chart_path: PNG 路径，绘图库不可用时为 None
         - table: index=报告期(Q1→H1→Q3),columns=「覆盖窗口」+ 各年份
     """
     output_path = Path(output_path)
@@ -1122,9 +1121,7 @@ def render_quarterly_revenue_chart(
         _apply_cjk_font()
     except ImportError as exc:
         logger.warning("matplotlib 未安装,跳过季报营收图: %s", exc)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(b"")
-        return output_path, table
+        return None, table
 
     if not periods or not years:
         # 无数据:生成一张提示图(与负债结构图的降级行为一致)
