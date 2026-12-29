@@ -10,10 +10,19 @@ from operator import add
 from src.tools.stock_type_config import STOCK_TYPES
 
 
+class ValuationScenarios(TypedDict):
+    base_eps: float
+    base_pe: float
+    downside_eps: float
+    downside_pe: float
+    source: NotRequired[str]
+
+
 class FinancialState(TypedDict):
     """
     定义 FinancialAgent 的状态结构
     """
+    valuation_scenarios: NotRequired[ValuationScenarios]
     cyclical_price_index: NotRequired[Dict[str, float]]
     cyclical_price_index_base_year: NotRequired[str]
     replacement_asset_cost: NotRequired[float]

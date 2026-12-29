@@ -66,3 +66,6 @@ description: 基本面分析：盈利能力 + 偿债能力 + 成长性 + 运营�
 - `reasoning` — 分析理由
 
 下方将提供财务数据和分析指标，请基于此进行分析。
+
+
+`price_targets` 由程序写入。当前价来自已有行情，基准价和悲观价分别用对应情景的预测每股收益乘以市盈率。调用方通过 `valuation_scenarios` 提供同一预测期、同一货币的 `base_eps`、`base_pe`、`downside_eps` 和 `downside_pe`，可附 `source` 记录假设来源。缺少有效输入时，相应价格留空并记录缺失字段。

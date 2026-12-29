@@ -11,7 +11,11 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from src.graph.state import FinancialState
 from src.skills._loader import read_skill_description
-from src.skills.fundamental.fundamental_tools import calculate_efficiency, calculate_expense_rates
+from src.skills.fundamental.fundamental_tools import (
+    build_price_targets,
+    calculate_efficiency,
+    calculate_expense_rates,
+)
 from src.tools.calculation_tools import (
     calculate_growth,
     calculate_liquidity,
@@ -93,6 +97,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
         pb_ratio: float = 0.0
         current_price: float = 0.0
         market_cap: float = 0.0
+        quote: Dict[str, Any] = {}
         if stock_code:
             snap = load_valuation_percentile(stock_code) or {}
             pe_ratio = snap.get("pe_ttm") or 0.0
@@ -103,10 +108,13 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             history = market_data.get("pe_pb_history") or []
             if history and isinstance(history[-1], dict):
                 latest = history[-1]
+                quote = latest
                 pb_ratio = pb_ratio or latest.get("pb") or 0.0
                 current_price = current_price or latest.get("close") or 0.0
 
+        price_targets = build_price_targets(quote, state.get("valuation_scenarios") or {})
         analysis_metrics = {
+            "price_targets": price_targets,
             "profitability": {**profitability, **calculate_expense_rates(income_statement)},
             "efficiency": calculate_efficiency(income_statement, balance_sheet),
             "liquidity": liquidity,
@@ -141,6 +149,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             | llm | JsonOutputParser()
         )
         result = chain.invoke({"system": system_msg, "user": user_msg})
+        result["price_targets"] = price_targets
 
         logger.info(
             "基本面分析完成: %s, 评级: %s",

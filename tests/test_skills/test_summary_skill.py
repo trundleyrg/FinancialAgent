@@ -69,3 +69,43 @@ def test_run_with_full_state_returns_summary(stub_llm):
 def test_run_skill_unknown_raises():
     with pytest.raises(KeyError):
         run_skill("does_not_exist", {}, llm=None)
+
+
+@pytest.mark.parametrize("downside_eps,expected_ratio", [(0.8, 2.0), (None, None)])
+def test_summary_uses_fundamental_price_scenarios(monkeypatch, downside_eps, expected_ratio):
+    from langchain_core.runnables import RunnableLambda
+    from src.skills.fundamental import fundamental_skill
+    from src.skills.summary import summary_skill
+
+    monkeypatch.setattr(fundamental_skill, "get_all_financial_data", lambda **kwargs: {})
+    monkeypatch.setattr(fundamental_skill, "load_valuation_percentile", lambda code: {})
+    monkeypatch.setattr(fundamental_skill, "get_stock_market_data", lambda code: {
+        "pe_pb_history": [{"close": 10, "source": "test_close"}],
+    })
+    monkeypatch.setattr(fundamental_skill, "save_skill_result", lambda *args, **kwargs: None)
+    monkeypatch.setattr(summary_skill, "save_skill_result", lambda *args, **kwargs: None)
+    llm = RunnableLambda(lambda _: '{"investment_rating": "HOLD", "risk_reward_ratio": 999}')
+    state = {
+        "company_name": "测试公司",
+        "stock_code": "test",
+        "report_year": 2024,
+        "report_period": "FY",
+        "valuation_scenarios": {
+            "base_eps": 1.4, "base_pe": 10,
+            "downside_eps": downside_eps, "downside_pe": 10,
+            "source": "test_scenarios",
+        },
+    }
+
+    state.update(fundamental_skill.run(state, llm))
+    prices = state["fundamental_analysis"]["price_targets"]
+    assert prices["target"] == 14
+    assert prices["current_source"] == "test_close"
+    assert prices["scenario_source"] == "test_scenarios"
+    result = summary_skill.run(state, llm)["summary"]
+    assert result["risk_reward_ratio"] == expected_ratio
+    reason = result["risk_reward_unavailable_reason"]
+    if expected_ratio is None:
+        assert "downside_eps" in reason
+    else:
+        assert reason is None

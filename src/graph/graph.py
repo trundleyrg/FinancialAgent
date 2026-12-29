@@ -19,7 +19,7 @@ import logging
 
 from langgraph.graph import StateGraph, END
 
-from src.graph.state import FinancialState
+from src.graph.state import FinancialState, ValuationScenarios
 from src.graph.coordinator_nodes import (
     create_check_data_availability_node,
     create_parse_pdf_node,
@@ -277,6 +277,7 @@ class FinancialAgentsGraph:
         stock_code: Optional[str] = None,
         report_year: Optional[int] = None,
         report_period: Optional[str] = None,
+        valuation_scenarios: Optional[ValuationScenarios] = None,
     ) -> FinancialState:
         """运行 FinancialAgent 图进行分析。
 
@@ -287,6 +288,7 @@ class FinancialAgentsGraph:
             stock_code: 股票代码
             report_year: 报告年份
             report_period: 报告周期 (Q1/H1/Q3/FY)
+            valuation_scenarios: 基准和悲观情景的预测每股收益及估值倍数
 
         Returns:
             最终状态，包含分析结果
@@ -302,6 +304,9 @@ class FinancialAgentsGraph:
             report_year=report_year,
             report_period=report_period,
         )
+
+        if valuation_scenarios is not None:
+            init_state["valuation_scenarios"] = valuation_scenarios
 
         args = self.propagator.get_graph_args(
             callbacks=self.callbacks,
