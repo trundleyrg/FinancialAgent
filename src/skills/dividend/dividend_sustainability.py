@@ -655,16 +655,17 @@ def compute_dividend_sustainability(
     payout_over_100_uncovered: List[str] = []
     payout_over_100_unknown: List[str] = []
     for y in years:
-        if payout[y] is None or payout[y] <= 100.0:
+        if payout[y] is None or payout[y] < 100.0:
             continue
-        cov = ocf_cov[y]
+        ocf_c = ocf_cov[y]
+        fcf_c = fcf_cov[y]
         label = _fmt_year_period(summary_in, y)
-        if cov is None:
-            payout_over_100_unknown.append(label)
-        elif cov >= 1:
-            payout_over_100_covered.append(label)
-        else:
+        if any(value is not None and value < 1 for value in (ocf_c, fcf_c)):
             payout_over_100_uncovered.append(label)
+        elif ocf_c is None or fcf_c is None:
+            payout_over_100_unknown.append(label)
+        else:
+            payout_over_100_covered.append(label)
 
     # ── 逐年:有息负债变动(亿元) ─────────────────────────────────────────────
     interest_debt: Dict[str, Optional[float]] = {}
