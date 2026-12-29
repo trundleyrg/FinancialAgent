@@ -213,12 +213,6 @@ def fetch_capital_change_events(
     except Exception as e:
         logger.warning("巨潮分红接口失败 %s: %s", code, e)
         df_cn_div = pd.DataFrame()
-    try:
-        df_cn_allot = ak.stock_allotment_cninfo(symbol=code)
-    except Exception as e:
-        logger.warning("巨潮配股接口失败 %s: %s", code, e)
-        df_cn_allot = pd.DataFrame()
-
     events: List[Dict[str, Any]] = []
 
     for _, row in df_em_div.iterrows():

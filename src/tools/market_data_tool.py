@@ -316,19 +316,26 @@ def get_stock_pe_pb_history(
             logger.warning(f"历史行情数据为空: {code}, adjust={adjust}")
             return result
 
-        # 获取 PB 历史数据（来自百度估值）
-        pb_df = ak.stock_zh_valuation_baidu(symbol=code, indicator="市净率", period="全部")
-        pb_dict = {}
-        if pb_df is not None and not pb_df.empty:
-            for _, row in pb_df.iterrows():
-                date_val = str(row.get("date", ""))
-                pb_val = row.get("value")
-                if date_val and pb_val is not None:
-                    pb_dict[date_val] = float(pb_val) if not pd.isna(pb_val) else None
+        def load_valuation(indicator: str) -> dict[str, float]:
+            try:
+                frame = ak.stock_zh_valuation_baidu(symbol=code, indicator=indicator, period="全部")
+                if frame is None:
+                    return {}
+                return {
+                    str(row["date"])[:10]: float(row["value"])
+                    for _, row in frame.iterrows()
+                    if pd.notna(row.get("date")) and pd.notna(row.get("value"))
+                }
+            except Exception as exc:
+                logger.warning("获取 %s 历史估值失败 %s: %s", indicator, code, exc)
+                return {}
+
+        pb_dict = load_valuation("市净率")
+        pe_dict = load_valuation("市盈率(TTM)")
 
         # 遍历历史数据，匹配 PB
         for _, row in df.iterrows():
-            date_val = str(row.get("日期", ""))
+            date_val = str(row.get("日期", ""))[:10]
             close = float(row.get("收盘", 0))
 
             # 匹配 PB 数据
@@ -338,6 +345,7 @@ def get_stock_pe_pb_history(
                 "date": date_val,
                 "close": round(close, 2),
                 "pb": pb,
+                "pe": pe_dict.get(date_val),
             })
 
         logger.info(f"PE/PB历史获取成功: {code}, adjust={adjust}, 共 {len(result)} 条")
