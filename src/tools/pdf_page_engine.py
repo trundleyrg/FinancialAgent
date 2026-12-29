@@ -188,7 +188,7 @@ class PdfPageEngine:
         # 当header_lines为空或行数过少时，从页面原始文本获取表格上方的内容
         # （绕过extract_page_elements的页眉过滤，避免章节标题被误过滤）
         if len(header_lines) < 2:
-            header_lines = self._raw_lines_above(page_num, table_y_top)
+            header_lines = self._raw_lines_above(page_num, table_y_top) or header_lines
 
         return "\n".join(header_lines).strip() if header_lines else ""
 
