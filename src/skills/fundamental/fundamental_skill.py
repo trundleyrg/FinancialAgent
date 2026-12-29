@@ -11,6 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from src.graph.state import FinancialState
 from src.skills._loader import read_skill_description
+from src.skills.fundamental.fundamental_tools import calculate_efficiency, calculate_expense_rates
 from src.tools.calculation_tools import (
     calculate_growth,
     calculate_liquidity,
@@ -106,7 +107,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
                 current_price = current_price or latest.get("close") or 0.0
 
         analysis_metrics = {
-            "profitability": profitability,
+            "profitability": {**profitability, **calculate_expense_rates(income_statement)},
+            "efficiency": calculate_efficiency(income_statement, balance_sheet),
             "liquidity": liquidity,
             "solvency": solvency,
             "growth": growth,
