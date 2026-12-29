@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional
 
 import pandas as pd
 
+from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
 from src.db.models import ShareStructure
 from src.tools.chapter_extractor import PDFChapterExtractor
@@ -54,7 +55,7 @@ def _from_akshare_spot(stock_code: str) -> Optional[Dict[str, Any]]:
     except ImportError:
         return None
     try:
-        df = ak.stock_zh_a_spot_em()
+        df = call_network(ak.stock_zh_a_spot_em)
     except Exception as exc:  # network / rate limit / etc
         logger.warning("akshare stock_zh_a_spot_em 失败 %s: %s", stock_code, exc)
         return None

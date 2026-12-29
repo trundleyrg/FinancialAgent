@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.tools.net_guard import call_network
 from src.tools.capital_change_fetcher import cash_dividend_per_10_shares
 from src.utils.logger import manager
 
@@ -98,7 +99,7 @@ def get_stock_basic_info(stock_code: str) -> Dict[str, Any]:
 
     try:
         # 从雪球获取股票基础信息
-        stock_individual_basic_info_xq_df = ak.stock_individual_basic_info_xq(symbol=code)
+        stock_individual_basic_info_xq_df = call_network(ak.stock_individual_basic_info_xq, symbol=code)
     except Exception as exc:
         logger.error(traceback.format_exc())
         result["error"] = str(exc)
@@ -158,7 +159,7 @@ def get_stock_financial_indicator(
     }
 
     try:
-        df = ak.stock_financial_analysis_indicator(symbol=code, start_year=start_year)
+        df = call_network(ak.stock_financial_analysis_indicator, symbol=code, start_year=start_year)
         if df is None or df.empty:
             logger.warning(f"财务指标数据为空: {code}")
             return result
@@ -226,7 +227,7 @@ def get_dividend_history(stock_code: str) -> List[Dict[str, Any]]:
 
     try:
         # 查询分红记录
-        df_dividend = ak.stock_history_dividend_detail(symbol=code, indicator="分红")
+        df_dividend = call_network(ak.stock_history_dividend_detail, symbol=code, indicator="分红")
         if df_dividend is not None and not df_dividend.empty:
             for _, row in df_dividend.iterrows():
                 records.append({
@@ -240,7 +241,7 @@ def get_dividend_history(stock_code: str) -> List[Dict[str, Any]]:
                 })
 
         # 查询配股记录
-        df_allotment = ak.stock_history_dividend_detail(symbol=code, indicator="配股")
+        df_allotment = call_network(ak.stock_history_dividend_detail, symbol=code, indicator="配股")
         if df_allotment is not None and not df_allotment.empty:
             for _, row in df_allotment.iterrows():
                 records.append({
@@ -305,7 +306,8 @@ def get_stock_pe_pb_history(
 
     try:
         # 获取历史行情数据（支持复权方式）
-        df = ak.stock_zh_a_hist(
+        df = call_network(
+            ak.stock_zh_a_hist,
             symbol=code,
             period="daily",
             start_date=start_str,
@@ -319,7 +321,7 @@ def get_stock_pe_pb_history(
 
         def load_valuation(indicator: str) -> dict[str, float]:
             try:
-                frame = ak.stock_zh_valuation_baidu(symbol=code, indicator=indicator, period="全部")
+                frame = call_network(ak.stock_zh_valuation_baidu, symbol=code, indicator=indicator, period="全部")
                 if frame is None:
                     return {}
                 return {

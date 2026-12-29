@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.tools.net_guard import call_network
 from src.utils.logger import manager
 
 logger = manager.get_logger("Agent.CapitalChangeFetcher", "market_data.log")
@@ -212,17 +213,17 @@ def fetch_capital_change_events(
     code = _normalize_stock_code(stock_code)
     company_name = company_name or ""
     try:
-        df_em_div = ak.stock_history_dividend_detail(symbol=code, indicator="分红")
+        df_em_div = call_network(ak.stock_history_dividend_detail, symbol=code, indicator="分红")
     except Exception as e:
         logger.warning("东财分红接口失败 %s: %s", code, e)
         df_em_div = pd.DataFrame()
     try:
-        df_em_allot = ak.stock_history_dividend_detail(symbol=code, indicator="配股")
+        df_em_allot = call_network(ak.stock_history_dividend_detail, symbol=code, indicator="配股")
     except Exception as e:
         logger.warning("东财配股接口失败 %s: %s", code, e)
         df_em_allot = pd.DataFrame()
     try:
-        df_cn_div = ak.stock_dividend_cninfo(symbol=code)
+        df_cn_div = call_network(ak.stock_dividend_cninfo, symbol=code)
     except Exception as e:
         logger.warning("巨潮分红接口失败 %s: %s", code, e)
         df_cn_div = pd.DataFrame()

@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
 
 logger = logging.getLogger("Tools.DailyPriceFetcher")
@@ -68,7 +69,7 @@ def _fetch_daily_prices_from_akshare(
         kwargs["end_date"] = end_date.replace("-", "") if "-" in end_date else end_date
 
     try:
-        df = ak.stock_zh_a_hist(**kwargs)
+        df = call_network(ak.stock_zh_a_hist, **kwargs)
     except Exception as exc:
         logger.warning("akshare 日线拉取失败 %s: %s", code, exc)
         logger.debug(traceback.format_exc())
@@ -95,7 +96,7 @@ def _fetch_closes_from_value_em(
     """
     code = _normalize_code(stock_code)
     try:
-        df = ak.stock_value_em(symbol=code)
+        df = call_network(ak.stock_value_em, symbol=code)
     except Exception as exc:
         logger.warning("stock_value_em 降级拉取失败 %s: %s", code, exc)
         return None

@@ -11,10 +11,13 @@
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable, Dict, Tuple
+from typing import Any, Callable, Dict, ParamSpec, Tuple, TypeVar
 
-# 默认超时(秒)
-DEFAULT_TIMEOUT = 20.0
+from src.config import DEFAULT_NET_TIMEOUT
+
+DEFAULT_TIMEOUT = DEFAULT_NET_TIMEOUT
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
 
 
 def call_with_timeout(
@@ -46,3 +49,14 @@ def call_with_timeout(
     if "error" in box:
         raise box["error"]
     return box.get("value"), False
+
+
+
+def call_network(
+    fn: Callable[_Params, _Result], *args: _Params.args, **kwargs: _Params.kwargs,
+) -> _Result:
+    """执行联网调用，超时交给调用处已有的错误处理和备用数据源。"""
+    value, timed_out = call_with_timeout(lambda: fn(*args, **kwargs), DEFAULT_TIMEOUT)
+    if timed_out:
+        raise TimeoutError(f"联网调用 {fn.__name__} 超过 {DEFAULT_TIMEOUT:g} 秒")
+    return value

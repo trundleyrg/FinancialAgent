@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional
 import akshare as ak
 import pandas as pd
 
+from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
 from src.db.models import StockMarketSnapshot
 
@@ -43,7 +44,7 @@ def _fetch_from_spot_em(stock_code: str) -> Optional[Dict[str, Any]]:
     返回字段：close_price / pe_ratio / pb_ratio / total_market_cap(元) / snapshot_date
     """
     code = _normalize_code(stock_code)
-    df = ak.stock_zh_a_spot_em()
+    df = call_network(ak.stock_zh_a_spot_em)
     if df is None or df.empty:
         return None
     # 列名因 akshare 版本可能略有差异，做容错
@@ -75,7 +76,7 @@ def _fetch_from_baidu_valuation(
     indicator 取值: "总市值" / "市盈率(TTM)" / "市净率"。
     """
     code = _normalize_code(stock_code)
-    df = ak.stock_zh_valuation_baidu(symbol=code, indicator=indicator, period="近一年")
+    df = call_network(ak.stock_zh_valuation_baidu, symbol=code, indicator=indicator, period="近一年")
     if df is None or df.empty:
         return None
     last = df.iloc[-1]
