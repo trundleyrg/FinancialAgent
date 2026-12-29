@@ -27,7 +27,21 @@ from src.db.repository.metrics import MetricRepository
 from src.db.repository.share_structure import ShareStructureRepository
 from src.db.repository.capital_change_events import CapitalChangeEventRepository
 
+from src.db.repository.stock_records import (
+    SkillAnalysisResultRepository,
+    StockDailyPriceRepository,
+    StockMarketSnapshotRepository,
+    CompanyProfileRepository,
+    CompanyBusinessSegmentRepository,
+)
+
 __all__ = [
+    "SkillAnalysisResultRepository",
+    "StockDailyPriceRepository",
+    "StockMarketSnapshotRepository",
+    "CompanyProfileRepository",
+    "CompanyBusinessSegmentRepository",
+
     "ReportKey",
     "BaseRepository",
     "ReportRepository",
