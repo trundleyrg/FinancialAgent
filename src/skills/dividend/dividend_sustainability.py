@@ -493,9 +493,8 @@ def compute_dividend_sustainability(
     interim_years: List[str] = []
     announce_years: Dict[str, Optional[str]] = {}    # 该年度分红的公告年
 
-    # 事件源是否可用:query 成功返回了非空 dict → 这只股票在窗口内有分红事件
-    # 数据,此时某年没有事件 = **真的没分红**,而不是数据缺失。
-    events_source_available = bool(events)
+    # 空字典表示查询成功但没有记录，None 表示事件源不可用。
+    events_source_available = events_by_year is not None
 
     for y in years:
         evs = events.get(y) or []

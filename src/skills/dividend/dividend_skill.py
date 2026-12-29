@@ -373,7 +373,7 @@ def run(
 
         # 1c. 多年分红事件 + 逐年总股本 → 「分红持续性 / 经营稳定性」事实指标。
         # 这两个查询同时被后面的趋势图复用,这里只查一次。
-        events_by_year: Dict[str, list[dict[str, Any]]] = {}
+        events_by_year: Dict[str, list[dict[str, Any]]] | None = None
         shares_by_year: Dict[str, float] = {}
         if stock_code and report_year:
             try:
@@ -698,11 +698,11 @@ def run(
                             "申报分红 / 归母净利润 × 100 "
                             "(申报分红 = Σ (每10股派息 / 10) × 当年总股本, "
                             "取自 capital_change_events 表的 cash_dividend / "
-                            "combination 事件;事件缺失年份退回到 "
+                            "combination 事件;事件源不可用时退回到 "
                             "cash_for_dividend_and_interest 字段,仅作估算)"
                         ),
                     },
-                    dividend_events_by_year=events_by_year or None,
+                    dividend_events_by_year=events_by_year,
                     total_shares_by_year=shares_by_year or None,
                     debt_by_year=debt_by_year or None,
                 )

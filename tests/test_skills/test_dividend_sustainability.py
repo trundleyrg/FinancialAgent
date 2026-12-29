@@ -169,14 +169,14 @@ def test_dividend_source_not_announced_when_events_exist_but_year_missing():
     assert row2021["经营现金流覆盖(倍)"] is None
 
 
-def test_dividend_source_falls_back_to_cash_flow_when_no_events_at_all():
-    """该股票**完全没有**分红事件数据 → 用现金流量表粗估,source 标明。"""
-    res = compute_dividend_sustainability(
-        _summary(), {}, _shares(), _debt(),
+@pytest.mark.parametrize("events, expected", [(None, 9.9), ({}, None)])
+def test_dividend_source_falls_back_only_when_source_unavailable(events, expected):
+    res = compute_dividend_sustainability(_summary(), events, _shares(), _debt())
+    row = next(r for r in res["by_year"] if r["年份"] == "2021")
+    assert row["分红总额(亿元)"] == expected
+    assert res["summary"]["dividend_source_by_year"]["2021"] == (
+        "cash_flow" if events is None else None
     )
-    row2021 = next(r for r in res["by_year"] if r["年份"] == "2021")
-    assert row2021["分红总额(亿元)"] == pytest.approx(9.9)
-    assert res["summary"]["dividend_source_by_year"]["2021"] == "cash_flow"
 
 
 def test_payout_ratio_over_100_and_mean():

@@ -393,7 +393,7 @@ def _build_dividend_extra_columns(
     """给趋势表追加列(不影响 3 列 chart series):
 
     4 列:
-    - 分红总金额(亿元):events 路径优先,退到 cash_for_dividend_and_interest 字段
+    - 分红总金额(亿元):优先用分红事件，事件源不可用时才用现金流估算
     - 拆股情况:"10送X转Y" / "10送X" / "10转Y" / "无"
     - 营收YoY(%):当年营收 ÷ 上年 - 1(首年=0)
     - 净利YoY(%):当年归母净利 ÷ 上年 - 1
@@ -406,7 +406,7 @@ def _build_dividend_extra_columns(
     喂给 ``pd.DataFrame[列名] = ...`` 即可扩展表格。
     """
     years = sorted(multi_year_summary.keys())
-    amounts: list[float] = []
+    amounts: list[float | None] = []
     splits: list[str] = []
     revenue_yoy: list[float] = []
     profit_yoy: list[float] = []
@@ -416,6 +416,9 @@ def _build_dividend_extra_columns(
     revenue_yoy = changes["revenue_yoy"]
     profit_yoy = changes["net_profit_yoy"]
 
+    # 空查询结果不能用含利息的现金流金额代替。
+    events_source_available = events_by_year is not None
+
     for y in years:
         events = (events_by_year or {}).get(str(y), [])
         shares = (total_shares_by_year or {}).get(str(y))
@@ -423,11 +426,16 @@ def _build_dividend_extra_columns(
         # 分红总金额:events 算的绝对金额(元)→ 亿元
         total_yuan = _sum_dividend_from_events(events, shares)
         if total_yuan is None or total_yuan <= 0:
-            cash_div = (multi_year_summary.get(y) or {}).get(
-                "cash_for_dividend_and_interest"
-            )
-            total_yuan = float(cash_div) if cash_div else 0.0
-        amounts.append(round(total_yuan / 1e8, 2))  # 元 → 亿元
+            if events_source_available:
+                total_yuan = None
+            else:
+                cash_div = (multi_year_summary.get(y) or {}).get(
+                    "cash_for_dividend_and_interest"
+                )
+                total_yuan = float(cash_div) if cash_div else 0.0
+        amounts.append(
+            None if total_yuan is None else round(total_yuan / 1e8, 2)
+        )
 
         # 拆股情况:按年累计送股 + 转增
         bonus = sum(float(ev.get("bonus_shares_per_10") or 0) for ev in events)
@@ -593,10 +601,10 @@ def query_dividend_events(
 
 def query_dividend_events_by_year(
     stock_code: str, start_year: int, end_year: int, period: str = "FY",
-) -> dict[str, list[dict[str, Any]]]:
+) -> dict[str, list[dict[str, Any]]] | None:
     """按年聚合 cash_dividend/combination 事件;返回 ``{year_str: [event_dict, ...]}``。
 
-    用于多年趋势图——每点的分红率优先按当年事件表计算,缺失时退到现金流字段。
+    用于多年趋势图——每点的分红率优先按当年事件表计算,只有事件源不可用（None）时才用现金流字段估算。
     包含送股/转增字段(bonus_shares_per_10, capitalized_shares_per_10)以支持
     拆股情况汇总。
 
@@ -609,7 +617,7 @@ def query_dividend_events_by_year(
     try:
         conn = get_db().sql
     except Exception:
-        return {}
+        return None
     rows = conn.execute(
         """
         SELECT report_year, cash_per_10_shares, bonus_shares_per_10,
@@ -1246,6 +1254,10 @@ def render_dividend_trend_chart(
     from src.tools.visualization import render_trend_chart_and_table
 
     series: dict[str, dict[str, float]] = {}
+    # 事件源可用时,某年没有分红事件 = 真的没分红(还没到分配节点),
+    # **不能**用现金流量表兜底(当年现金流里付的股利主要是上一年度的分配)。
+    # 详见 _build_dividend_extra_columns 里的说明。
+    events_source_available = dividend_events_by_year is not None
     for year, m in multi_year_summary.items():
         net_profit = m.get("net_profit")
         cash_div = m.get("cash_for_dividend_and_interest")
@@ -1259,8 +1271,13 @@ def render_dividend_trend_chart(
         )
         if events_payout is not None:
             payout_ratio = events_payout
-        elif cash_div is not None and net_profit is not None and net_profit > 0:
-            # 退路:现金流字段(含利息,估算)
+        elif (
+            not events_source_available
+            and cash_div is not None
+            and net_profit is not None
+            and net_profit > 0
+        ):
+            # 退路:现金流字段(含利息,估算)—— 只在**完全没有**分红事件数据时用
             payout_ratio = round(cash_div / net_profit * 100, 2)
 
         series[str(year)] = {
