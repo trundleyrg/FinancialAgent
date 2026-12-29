@@ -1,17 +1,16 @@
-"""Compare 东阿阿胶 parent-company tables between data/000423 PDFs and DuckDB.
-
-Usage:
-    DATABASE=duckdb DUCKDB_DB_PATH=./data/db/financial_data.duckdb \
-        python script/verify_parent_company.py
-
-Writes data/000423/parent_diff_report.json.
-"""
+"""对比指定股票的 PDF 母公司报表与数据库记录。"""
+import argparse
 import json
-import os
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.config import RUN_DATA_DIR
+from src.db import ReportKey, StatementRepository
 from src.tools.chapter_extractor import PDFChapterExtractor
-from src.db.db_connector import _parse_table_data_to_model_data, get_db
+from src.db.db_connector import get_db
+from src.tools.stock_code import normalize_stock_code
 from src.db.models import (
     ParentCompanyBalanceSheet,
     ParentCompanyIncomeStatement,
@@ -58,18 +57,13 @@ def _resolve_field(model_class, label: str):
     return None
 
 
-def _db_row(db, table_name: str, year: int):
-    """走 db_connector.filter_records，按 report_year 取首条。
-
-    注意：原脚本未按 stock_code 过滤，保留这一行为。
-    """
-    rows = db.filter_records(table_name, report_year=year)
-    return rows[0] if rows else None
-
-
-def _compare_year(year: int, pdf_path: str, db):
-    extractor = PDFChapterExtractor(pdf_path)
+def _compare_report(pdf_path: Path, expected_code: str, statements: StatementRepository):
+    extractor = PDFChapterExtractor(str(pdf_path))
     try:
+        _, _, stock_code, year, period = extractor.get_company_info()
+        if stock_code != expected_code or not year or not period:
+            return None
+        key = ReportKey(stock_code=stock_code, year=year, period=period)
         tables = extractor.extract_main_tables()
     finally:
         extractor.close()
@@ -88,7 +82,7 @@ def _compare_year(year: int, pdf_path: str, db):
             }
             continue
 
-        db_row = _db_row(db, db_table, year) or {}
+        db_row = statements.get_statement(key, db_table) or {}
         matched = mismatched = missing = unmatched = 0
         for idx in range(1, len(table_obj.table_data)):
             cells = table_obj.table_data[idx]
@@ -116,6 +110,7 @@ def _compare_year(year: int, pdf_path: str, db):
                 differences.append(
                     {
                         "year": year,
+                        "period": period,
                         "table": table_label,
                         "field": field,
                         "pdf_value": pdf_val,
@@ -128,25 +123,32 @@ def _compare_year(year: int, pdf_path: str, db):
             "missing_in_db": missing,
             "unmatched_rows": unmatched,
         }
-    return summary, differences
+    return f"{year}{period}", summary, differences
 
 
 def main():
-    db = get_db()
-    pdf_dir = Path("data/000423")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stock_code")
+    parser.add_argument("--pdf-dir", type=Path)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    code = normalize_stock_code(args.stock_code)
+    pdf_dir = args.pdf_dir or RUN_DATA_DIR / code
+    if not pdf_dir.is_dir():
+        parser.error(f"PDF 目录不存在：{pdf_dir}")
+    statements = StatementRepository(get_db())
     report = {"summary": {}, "differences": []}
     for pdf in sorted(pdf_dir.glob("*.pdf")):
-        year = int(pdf.stem.split("_")[-1])
-        summary, diffs = _compare_year(year, str(pdf), db)
-        report["summary"][year] = summary
+        comparison = _compare_report(pdf, code, statements)
+        if comparison is None:
+            print(f"跳过无法确认报告期或股票不一致的文件：{pdf.name}")
+            continue
+        period, summary, diffs = comparison
+        report["summary"][period] = summary
         report["differences"].extend(diffs)
-    out = Path("data/000423/parent_diff_report.json")
-    out.write_text(json.dumps(report, ensure_ascii=False, indent=2))
-    print(f"Report written to {out}")
-    for year, summary in report["summary"].items():
-        for table, stats in summary.items():
-            print(year, table, stats)
-
+    output = args.output or pdf_dir / "parent_diff_report.json"
+    output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"报告已写入 {output}")
 
 if __name__ == "__main__":
     main()

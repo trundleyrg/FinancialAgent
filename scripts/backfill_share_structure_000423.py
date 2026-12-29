@@ -8,6 +8,7 @@
 DB 现存 2024 total_shares=1,479,184,875 是脏数据(疑似 PDF 解析时把万股/股混淆),
 本次一并修正。
 """
+import argparse
 import sys
 from pathlib import Path
 
@@ -28,43 +29,39 @@ SOURCE = "年报P股份变动表-本次变动后股份总数"
 
 
 def main():
-    conn = get_db()._duckdb_conn
+    parser = argparse.ArgumentParser(description="按既有年报回填东阿阿胶 2020–2024 年股本")
+    parser.add_argument("--apply", action="store_true", help="实际写入数据库")
+    if not parser.parse_args().apply:
+        for year, total in CORRECT_TOTAL_SHARES.items():
+            print(f"000423 {year} FY: {total:,} 股")
+        return
+    db = get_db()
+    conn = db.sql
     company_name = "东阿阿胶股份有限公司"
     stock_code = "000423"
 
     # 1. 打印修复前状态
     print("=== 修复前 ===")
     for r in conn.execute(
-        f"SELECT report_year, total_shares FROM share_structure "
-        f"WHERE stock_code='{stock_code}' ORDER BY report_year"
+        "SELECT report_year, total_shares FROM share_structure "
+        "WHERE stock_code=? ORDER BY report_year", [stock_code]
     ).fetchall():
         print(f"  {r[0]}: {r[1]:,.0f}")
 
     # 2. 直接 SQL UPSERT
     print("\n=== 回填 / 修正 ===")
     for year, total_shares in CORRECT_TOTAL_SHARES.items():
-        # DuckDB 没有原生 ON CONFLICT,先删后插
-        conn.execute(
-            "DELETE FROM share_structure "
-            "WHERE stock_code=? AND report_year=? AND report_period='FY'",
-            [stock_code, year],
-        )
-        conn.execute(
-            """
-            INSERT INTO share_structure
-              (company_name, stock_code, report_year, report_period,
-               total_shares, total_shares_ratio)
-            VALUES (?, ?, ?, 'FY', ?, 100.0)
-            """,
-            [company_name, stock_code, year, float(total_shares)],
-        )
+        key = {"stock_code": stock_code, "report_year": year, "report_period": "FY"}
+        values = {"total_shares": float(total_shares), "total_shares_ratio": 100.0}
+        if not db.update_records("share_structure", values, **key):
+            db.insert_record("share_structure", company_name=company_name, **key, **values)
         print(f"  {year}: → {total_shares:,.0f} (UPSERT)")
 
     # 3. 验证修复后
     print("\n=== 修复后 ===")
     for r in conn.execute(
-        f"SELECT report_year, total_shares FROM share_structure "
-        f"WHERE stock_code='{stock_code}' ORDER BY report_year"
+        "SELECT report_year, total_shares FROM share_structure "
+        "WHERE stock_code=? ORDER BY report_year", [stock_code]
     ).fetchall():
         print(f"  {r[0]}: {r[1]:,.0f}")
 
