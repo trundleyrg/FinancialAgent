@@ -453,9 +453,11 @@ def test_operating_interest_coverage_falls_back_to_interest_expense_detail():
         summary[y]["interest_expense_detail"] = 0.1e8  # 利息费用 1000 万
     res = compute_operating_stability(summary, _debt())
     rows = {r["年份"]: r for r in res["by_year"]}
-    # 2024:营业利润 16 亿 / 利息费用 0.1 亿 = 160 倍
-    assert rows["2024"]["利息保障倍数(倍)"] == pytest.approx(160.0)
-    assert res["summary"]["interest_coverage_min"] == pytest.approx(10.0, abs=0.01)
+    # 2024:(营业利润 16 亿 + 利息费用 0.1 亿) ÷ 0.1 亿 = 161 倍
+    #      (EBIT / 利息费用 口径,与「财务费用」分支的 (营业利润+财务费用)÷财务费用 一致)
+    assert rows["2024"]["利息保障倍数(倍)"] == pytest.approx(161.0)
+    # EBIT / 利息费用 口径:最小的一年 2020(营业利润 1 亿 + 利息 0.1 亿)÷0.1 亿 = 11 倍
+    assert res["summary"]["interest_coverage_min"] == pytest.approx(11.0, abs=0.01)
 
 
 def test_operating_interest_coverage_none_when_interest_expense_not_positive():
