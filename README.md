@@ -1,74 +1,142 @@
 # FinancialAgent
 
-解析上市公司财务报告的pdf，并保存在数据库中，以供后续分析。
+解析上市公司财务报告的 pdf，并保存在数据库中，以供后续分析。
 
 ## 技术架构
 
-- **Python 3.12.13**: 主要开发语言
+- **Python 3.12**: 主要开发语言
 - **LangGraph / LangChain**: Agent 图形化编排框架
-- **LangChain OpenAI**: AI 模型接口（支持 OpenAI、DeepSeek 等）
+- **LangChain OpenAI**: AI 模型接口（支持 OpenAI、DeepSeek、MiniMax 等）
+- **deepagents**: skill 元数据解析（`SKILL.md` frontmatter 校验）
 - **Peewee ORM**: 数据库 ORM 框架
-- **PostgreSQL/DuckDB**: 支持两种数据库
-- **Gradio**: Web UI 界面
+- **DuckDB / PostgreSQL**: 支持两种数据库（DuckDB 单写者锁，详见下文）
+- **FastAPI + 原生 JS**: Web 服务与前端（`ui/backend/` + `ui/frontend/`）
+- **akshare**: 行情、估值、公司业务信息等外部数据抓取
+- **matplotlib / pandas**: 趋势图与表格渲染
 
 ## 文件结构
 
 ```text
 FinancialAgent/
 ├── src/
-│   ├── agents/
-│   │   ├── __init__.py
-│   │   ├── state.py          # 定义 LangGraph 的 State 结构 (TypedDict)
-│   │   ├── graph.py          # 构建 StateGraph、节点和边的逻辑
-│   │   └── nodes.py          # 具体的节点函数实现 (如 parse_pdf, save_data)
-│   ├── tools/
-│   │   ├── __init__.py
-│   │   ├── pdf_page_engine.py         # 共享 PDF 页级解析引擎（页缓存+表格物化+表头提取）
-│   │   ├── chapter_extractor.py      # 专门负责识别和提取 PDF 指定章节
-│   │   ├── skill_result_writer.py    # skill 产出结果统一持久化
-│   │   ├── quarterly_metrics_extractor.py # 季报/半年报「主要会计数据和财务指标」抽取
-│   │   └── visualization.py          # 通用多序列趋势图(PNG + DataFrame)
+│   ├── graph/               # LangGraph 编排层
+│   │   ├── state.py         # FinancialState (TypedDict)
+│   │   ├── graph.py         # 主图构建 + FinancialAgentsGraph
+│   │   ├── coordinator_nodes.py  # 协调器节点（含 fetch_capital_changes）
+│   │   ├── nodes.py         # 图节点元数据定义
+│   │   ├── propagation.py   # 状态初始化（Propagator）
+│   │   └── result_persister.py   # 结果落盘为 Markdown 报告
+│   ├── skills/              # 分析 skill（每个目录含 SKILL.md + 代码）
+│   │   ├── _loader.py       # 扫描 <name>/<name>_skill.py 构建 registry
+│   │   ├── _types.py        # Skill Protocol
+│   │   ├── cyclical/        # 周期股分析
+│   │   ├── dividend/        # 红利股分析
+│   │   ├── fundamental/     # 基本面分析
+│   │   └── summary/         # 投资建议汇总
+│   ├── tools/               # PDF 解析、下载、联网取数、计算与出图
+│   │   ├── pdf_page_engine.py    # 共享 PDF 页级解析引擎
+│   │   ├── chapter_extractor.py  # 章节定位 + 跨页表格合并
+│   │   ├── quarterly_metrics_extractor.py  # 季报 KPI 抽取
+│   │   ├── download_cninfo_reports.py      # 巨潮年报/季报下载 + 分红公告
+│   │   ├── capital_change_fetcher.py       # 股本变动事件流
+│   │   ├── share_structure_fetcher.py      # 股本结构
+│   │   ├── stock_daily_price_fetcher.py    # 日线 OHLCV
+│   │   ├── stock_market_snapshot_fetcher.py # 估值快照
+│   │   ├── valuation_fetcher.py            # PE/PB 及历史分位
+│   │   ├── company_profile_fetcher.py      # 公司业务信息（周期股前提）
+│   │   ├── market_data_tool.py             # akshare 行情聚合
+│   │   ├── db_tools.py                     # LLM 工具薄适配层
+│   │   ├── calculation_tools.py            # 财务指标计算
+│   │   ├── multi_year_summary.py           # 多年指标摘要（多 skill 共用口径）
+│   │   ├── net_guard.py                    # 联网超时保护
+│   │   ├── skill_result_writer.py          # skill 结果统一持久化
+│   │   └── visualization.py                # 通用多序列趋势图
 │   ├── db/
-│   │   ├── __init__.py
-│   │   ├── db_connector.py   # 数据库操作逻辑 (Peewee ORM)
-│   │   ├── models.py         # Pydantic 数据验证模型
-│   │   ├── table_models.py   # Peewee 数据库表模型
+│   │   ├── models.py         # Peewee ORM 模型 + Pydantic 校验模型
+│   │   ├── table_models.py   # TableWithHeader 等 PDF 表格中间结构
+│   │   ├── db_connector.py   # 数据库 CRUD/DDL/落库（DuckDB + PostgreSQL）
 │   │   └── repository/       # 查询层（项目唯一的读入口）
 │   │       ├── keys.py       # ReportKey
 │   │       ├── base.py       # BaseRepository + _ModelToDict
 │   │       ├── reports.py    # ReportRepository
-│   │       ├── statements.py # StatementRepository + 注册表
+│   │       ├── statements.py # StatementRepository + _STATEMENT_REGISTRY
 │   │       ├── metrics.py    # MetricRepository
-│   │       └── share_structure.py # ShareStructureRepository
+│   │       ├── share_structure.py    # ShareStructureRepository
+│   │       └── capital_change_events.py # CapitalChangeEventRepository
 │   ├── utils/
-│   │   ├── __init__.py
 │   │   ├── logger.py         # 日志管理
 │   │   └── llm_client.py     # AI 客户端（基于 LangChain OpenAI）
-│   └── config.py             # 环境变量与配置信息
+│   └── config.py             # 数据路径、分析窗口、超时与重试默认值
 ├── ui/
-│   ├── app.py                # Gradio 主界面入口
-│   ├── pdf_parser_ui.py      # PDF 解析功能界面
-│   └── db_query_ui.py        # 数据库查询功能界面
+│   ├── backend/              # FastAPI 服务
+│   │   ├── main.py           # 应用入口（/docs、/health、/static）
+│   │   ├── api/              # pdf / database 路由
+│   │   ├── core/config.py    # 上传目录、EXCEL 目录、监听地址
+│   │   ├── models/schemas.py # 请求/响应模型
+│   │   └── services/         # pdf_service / db_service
+│   └── frontend/             # 原生 JS 前端（index.html + js/app.js）
 ├── data/
-│   ├── raw_pdfs/             # 原始 PDF 输入目录
-│   ├── output/               # 生成的 Markdown 文件存储目录
-│   └── db/                   # DuckDB 数据库文件存储目录
+│   ├── {stock_code}/         # 该股票的年报/季报 PDF
+│   │   └── memory/           # 分析报告、图表、langgraph_trace.jsonl
+│   └── db/                   # DuckDB 数据库文件 + a_share_code_name.csv
 ├── script/                   # 工具脚本目录
-│   ├── init_duckdb.py              # DuckDB 数据库初始化脚本
-│   ├── init_postgresql_db.py       # PostgreSQL 数据库初始化脚本
-│   ├── extract_financial_statements.py  # 离线提取财报到 Excel（可直接 python script/xxx.py 运行）
+│   ├── init_duckdb.py              # DuckDB 数据库初始化
+│   ├── init_postgresql_db.py       # PostgreSQL 数据库初始化
+│   ├── extract_financial_statements.py  # 离线提取财报到 Excel
 │   ├── fetch_quarterly_fixtures.py # 拉取季报测试夹具
+│   ├── refresh_capital_changes.py  # 刷新股本变动事件流
+│   ├── build_a_share_code_name.py  # 生成 A 股代码↔名称 CSV
+│   ├── verify_parent_company.py    # 校验母公司报表解析结果
 │   └── start_fastapi.py            # 启动 FastAPI 服务
+├── scripts/                  # 一次性/运维脚本
+│   ├── refresh_stock_market_snapshot.py
+│   ├── backfill_share_structure_000423.py
+│   ├── quick_dividend_smoke.py
+│   └── quick_dividend_smoke_5y.py
 ├── tests/                    # 单元测试与集成测试
 ├── logs/                     # 日志文件目录
 ├── docs/                     # 文档目录
 ├── .env                      # 敏感信息 (API Keys, DB Credentials)
-├── main.py                   # 程序入口
+├── main.py                   # 程序入口（CLI）
 ├── requirements.txt          # 依赖声明（uv pip install -r requirements.txt）
 ├── ruff.toml                 # Ruff 配置
 ├── mypy.ini                  # Mypy 配置
 └── pytest.ini                # pytest 配置
 ```
+
+## 命令行入口
+
+```text
+python main.py download <code> [year ...]   # 下载年报
+python main.py parse <pdf_path>             # 解析并入库（年报/季报通用）
+python main.py analyze <code> [year]        # 跑红利分析
+python main.py cyclical <code> [year]      # 跑周期股分析
+python main.py dividend <code> [year ...]   # 刷新分红派息公告
+python main.py run <code> [year ...]        # 完整流程 download→parse→分红→analyze
+python main.py qdownload <code> [year ...]  # 下载季报（Q1/H1/Q3）
+python main.py qrun <code> [year ...]       # 季报流程 download→parse→KPI
+python main.py batch <file>                 # 批量（每行 code year）
+```
+
+无参数时显示帮助。分析命令省略年份时，根据当前日期和库内已有报告确定分析期。
+两类分析共用 `src/config.py` 的趋势窗口，默认七年，可用 `DIVIDEND_TREND_YEARS` 调整。
+
+## Skill 体系
+
+分析能力按 skill 组织在 `src/skills/<name>/`，每个目录含 `SKILL.md`（LLM 指令 +
+YAML frontmatter）与同名前缀的 Python 模块：
+
+| skill | 关注点 | 输出 |
+| --- | --- | --- |
+| `cyclical` | 公司经营什么 → 周期定位 → 分部盈利 → 产能/存货/CAPEX → PB/CAPE 估值 | 独立 markdown 报告 |
+| `dividend` | 分红持续性 + 经营稳定性（**不做个股评分/评级**） | markdown 报告 + 趋势图/CSV |
+| `fundamental` | 基本面指标 | 结构化 JSON |
+| `summary` | 汇总各 skill 结果给出投资建议 | 结构化 JSON 和综合 Markdown 报告 |
+
+`_loader.py` 扫描 `skills/<name>/<name>_skill.py` 构建 registry，校验 `SKILL.md`
+frontmatter 的 `name` 与目录名一致；图节点统一通过 `src.skills.run_skill(name, state, llm)`
+调用。**skill 包内所有文件名都带 skill 名前缀**（`dividend_skill.py` / `dividend_tools.py` …），
+避免不同 skill 出现同名 `skill.py` / `tools.py`。
 
 ## 可视化工具
 
@@ -94,7 +162,7 @@ chart_path, table = render_trend_chart_and_table(series, output_path="trend.png"
 table.to_csv("trend.csv")
 ```
 
-详细文档与周期股复用指引见 [docs/visualization_usage.md](docs/visualization_usage.md)。
+详细文档与复用指引见 [docs/visualization_usage.md](docs/visualization_usage.md)。
 
 ## PDF 页级解析引擎
 
@@ -133,9 +201,17 @@ rows = repo.get_multi_year_statement(
 # rows 是 {year: dict}；缺失年份键缺失
 ```
 
-消费方已迁移：`src/agents/tools/db_tools.py` / `ui/backend/services/db_service.py` / `src/agents/tools/roe_calculator.py` / `src/tools/pdf_db_comparator.py` / `script/verify_parent_company.py` 全部改走 repository。
+消费方已迁移：`src/tools/db_tools.py` / `ui/backend/services/db_service.py` /
+`src/tools/pdf_db_comparator.py` / `script/verify_parent_company.py` 全部改走 repository。
 
 新增报表的扩展步骤详见 [`docs/添加新报表指南.md`](docs/添加新报表指南.md)。
+
+## ⚠️ DuckDB 单写者锁
+
+DuckDB 是单写者的文件数据库，同一文件被第二个进程打开会报
+`conflicting lock` 或 `Can't open a connection to same database file with a different configuration`。
+**这两种都是「文件被占」，不是文件损坏** —— `db_connector._is_lock_conflict()` 负责识别，
+命中后一律不得删库重建（历史上误判成损坏并删库，曾静默清空一整轮 pipeline 写入的财报数据）。
 
 ## ⚠️ 报告期间口径：`report_period` 是累计窗口，不是单季
 
@@ -182,3 +258,23 @@ q["YTD"]["operating_revenue"]       # 3,041,361,639.17 → 1-9 月累计
 做同比/环比、算单季增速前务必先确认口径，否则会把 9 个月当 3 个月用。
 
 更多细节见 [`docs/财报三表索引.md`](docs/财报三表索引.md) 的「报告期间口径」。
+
+## 文档索引
+
+| 文档 | 内容 |
+| --- | --- |
+| [docs/财报三表索引.md](docs/财报三表索引.md) | 三表口径、单位换算、期间口径、项目代码 |
+| [docs/合并资产负债表标准.md](docs/合并资产负债表标准.md) | 合并资产负债表项目顺序与勾稽 |
+| [docs/合并利润表标准.md](docs/合并利润表标准.md) | 合并利润表完整结构 |
+| [docs/合并现金流量表标准.md](docs/合并现金流量表标准.md) | 合并现金流量表项目结构 |
+| [docs/母公司三表索引.md](docs/母公司三表索引.md) | 母公司报表与合并报表的差异 |
+| [docs/母公司资产负债表标准.md](docs/母公司资产负债表标准.md) | 母公司资产负债表标准 |
+| [docs/母公司利润表标准.md](docs/母公司利润表标准.md) | 母公司利润表标准 |
+| [docs/母公司现金流量表标准.md](docs/母公司现金流量表标准.md) | 母公司现金流量表标准 |
+| [docs/添加新报表指南.md](docs/添加新报表指南.md) | 新增报表 / 新增查询资源的步骤 |
+| [docs/关键数据指标计算与提取.md](docs/关键数据指标计算与提取.md) | 各项指标的计算公式与数据来源 |
+| [docs/分红事件解析.md](docs/分红事件解析.md) | 分红公告解析规则与易错点 |
+| [docs/langgraph.md](docs/langgraph.md) | 图结构、节点、条件路由 |
+| [docs/visualization_usage.md](docs/visualization_usage.md) | 趋势图工具用法 |
+| [docs/财报下载相关的问题与解决.md](docs/财报下载相关的问题与解决.md) | 年报「已取消 / 更新后」文件的处理 |
+| [docs/stock.md](docs/stock.md) · [docs/xq.md](docs/xq.md) | 外部行情接口字段参考 |

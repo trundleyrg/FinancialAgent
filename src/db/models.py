@@ -36,7 +36,7 @@ class ReportPeriod(str, Enum):
     Q3 = "Q3"          # 第三季度报告，通常在10月底前发布
     FY = "FY"          # 年度报告，通常在次年4月底前发布（Full Year）
 
-# --- 1. SQLAlchemy ORM Models ---
+# --- 1. Peewee ORM Models ---
 # （用于数据库持久化）
 
 class FinancialReport(Model):

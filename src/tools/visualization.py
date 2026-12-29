@@ -235,7 +235,7 @@ def plot_multi_series_trend(
     title: str | None = None,
     output_path: str | Path,
     figsize: tuple[float, float] | None = None,
-    value_formatter: Callable[[float], str] | None = None,  # noqa: ARG001
+    value_formatter: Callable[[float], str] | None = None,
     layout: Literal["auto", "single", "twinx", "subplot"] = "auto",
     metric_explanations: dict[str, str] | None = None,
 ) -> Path:
@@ -316,8 +316,7 @@ def render_trend_chart_and_table(
         x_label: X 轴标签。
         y_label: Y 轴标签(透传,仅 single 布局生效)。
         series_labels: metric 名 -> 显示名映射,同时改图的 label 和表的列名。
-        value_formatter: 把 float 格式化成字符串(同时作用于图与表);
-            None 保持原值。
+        value_formatter: 格式化表格值和图中各纵轴刻度。未传入时保留默认格式。
         figsize: (width, height) 英寸。
         layout: "auto" 或显式 single/twinx/subplot。
         metric_explanations: {metric 显示名: 解释文本},透传给 plot 渲染到图片下方。
