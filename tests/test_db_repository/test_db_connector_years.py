@@ -12,6 +12,7 @@ def tmp_duckdb_connector(monkeypatch):
     """每次创建全新 in-memory DuckDB。"""
     tmp = tempfile.NamedTemporaryFile(suffix=".duckdb", delete=False)
     tmp.close()
+    os.unlink(tmp.name)
     monkeypatch.setenv("DUCKDB_DB_PATH", tmp.name)
     conn = DatabaseConnector(database_type="duckdb")
     conn.create_tables()

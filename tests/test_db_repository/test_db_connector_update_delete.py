@@ -19,6 +19,7 @@ def tmp_duckdb_connector(monkeypatch):
     """每次创建全新 in-memory DuckDB。"""
     tmp = tempfile.NamedTemporaryFile(suffix=".duckdb", delete=False)
     tmp.close()
+    os.unlink(tmp.name)
     monkeypatch.setenv("DUCKDB_DB_PATH", tmp.name)
     conn = DatabaseConnector(database_type="duckdb")
     conn.create_tables()
@@ -34,7 +35,7 @@ def tmp_duckdb_connector(monkeypatch):
 class TestUpdateRecordsRejectsUnknownColumns:
     def test_update_records_rejects_unknown_filter_column(self, tmp_duckdb_connector):
         """update_records 拒绝 kwargs 中未命中模型字段的 key。"""
-        with pytest.raises(ValueError, match="未知列名"):
+        with pytest.raises(ValueError, match="未知(更新)?列名"):
             tmp_duckdb_connector.update_records(
                 "capital_change_events",
                 {"event_type": "cash_dividend"},
@@ -43,7 +44,7 @@ class TestUpdateRecordsRejectsUnknownColumns:
 
     def test_update_records_rejects_unknown_update_column(self, tmp_duckdb_connector):
         """update_records 拒绝 updates dict 中未命中模型字段的 key。"""
-        with pytest.raises(ValueError, match="未知列名"):
+        with pytest.raises(ValueError, match="未知(更新)?列名"):
             tmp_duckdb_connector.update_records(
                 "capital_change_events",
                 {"evil_col": "x"},  # bad update key
@@ -92,7 +93,7 @@ class TestUpdateRecordsRejectsUnknownColumns:
 class TestDeleteRecordsRejectsUnknownColumns:
     def test_delete_records_rejects_unknown_filter_column(self, tmp_duckdb_connector):
         """delete_records 拒绝 kwargs 中未命中模型字段的 key。"""
-        with pytest.raises(ValueError, match="未知列名"):
+        with pytest.raises(ValueError, match="未知(更新)?列名"):
             tmp_duckdb_connector.delete_records(
                 "capital_change_events",
                 evil_col="x",
@@ -128,7 +129,7 @@ class TestDeleteRecordsRejectsUnknownColumns:
 class TestAdapterUpdateDeleteRejectsUnknownColumns:
     def test_adapter_update_records_rejects_unknown_filter(self, tmp_duckdb_connector):
         adapter = tmp_duckdb_connector._duckdb_adapter
-        with pytest.raises(ValueError, match="未知列名"):
+        with pytest.raises(ValueError, match="未知(更新)?列名"):
             adapter.update_records(
                 CapitalChangeEvent,
                 {"event_type": "cash_dividend"},
@@ -137,7 +138,7 @@ class TestAdapterUpdateDeleteRejectsUnknownColumns:
 
     def test_adapter_update_records_rejects_unknown_update(self, tmp_duckdb_connector):
         adapter = tmp_duckdb_connector._duckdb_adapter
-        with pytest.raises(ValueError, match="未知列名"):
+        with pytest.raises(ValueError, match="未知(更新)?列名"):
             adapter.update_records(
                 CapitalChangeEvent,
                 {"evil_col": "x"},
@@ -146,5 +147,5 @@ class TestAdapterUpdateDeleteRejectsUnknownColumns:
 
     def test_adapter_delete_records_rejects_unknown(self, tmp_duckdb_connector):
         adapter = tmp_duckdb_connector._duckdb_adapter
-        with pytest.raises(ValueError, match="未知列名"):
+        with pytest.raises(ValueError, match="未知(更新)?列名"):
             adapter.delete_records(CapitalChangeEvent, evil_col="x")
