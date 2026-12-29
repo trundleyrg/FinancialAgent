@@ -13,7 +13,7 @@ from src.db.models import (
     ConsolidatedCashFlowStatement, ParentCompanyCashFlowStatement,
     QuarterlyFinancialMetrics,
 )
-from src.db.repository.base import BaseRepository
+from src.db.repository.base import BaseRepository, _ModelToDict
 from src.db.repository.keys import ReportKey
 from src.utils.logger import db_logger
 
@@ -117,6 +117,13 @@ class StatementRepository(BaseRepository):
                 f"未知 statement: {statement}; 可用: {list(_STATEMENT_REGISTRY)}"
             )
         return self._query_first(statement, key)
+
+    def list_statement_records(self, statement: str) -> list[dict[str, Any]]:
+        """为离线校验读取一种报表的全部记录。"""
+        if statement not in _STATEMENT_REGISTRY:
+            raise ValueError(f"未知 statement: {statement}")
+        rows = self.connector.filter_records(statement)
+        return [record for row in rows if (record := _ModelToDict.convert(row)) is not None]
 
     def get_all_statements(
         self, key: ReportKey,

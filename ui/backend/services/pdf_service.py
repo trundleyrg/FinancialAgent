@@ -183,62 +183,6 @@ class PDFService:
             if extractor:
                 extractor.close()
 
-    def get_table_data(self, table_name: str, company_name: str, report_year: int,
-                       report_period: str = "FY") -> Optional[List[List[str]]]:
-        """获取指定表格的数据"""
-        try:
-            db = get_db(database_type=self.db_type)
-            table_type_map = {
-                "合并资产负债表": "consolidated_balance_sheet",
-                "母公司资产负债表": "parent_company_balance_sheet",
-                "合并利润表": "consolidated_income_statement",
-                "母公司利润表": "parent_company_income_statement",
-                "合并现金流量表": "consolidated_cash_flow_statement",
-                "母公司现金流量表": "parent_company_cash_flow_statement",
-                "股份变动情况表": "share_structure",
-            }
-
-            table_type = table_type_map.get(table_name)
-            if not table_type:
-                return None
-
-            records = db.filter_records(
-                table_type,
-                company_name=company_name,
-                report_year=report_year,
-                report_period=report_period
-            )
-
-            if not records:
-                return None
-
-            record = records[0]
-            # 将记录转换为表格数据
-            if hasattr(record, '__dict__'):
-                data = record.__dict__
-            elif hasattr(record, '_data'):
-                data = record._data
-            else:
-                data = dict(record) if isinstance(record, dict) else {}
-
-            # 移除内部字段
-            for key in ['id', '_database', '_dirty', 'company_name', 'stock_code', 'report_year', 'report_period']:
-                data.pop(key, None)
-
-            # 构建表格数据
-            table_data = []
-            for field_name, value in data.items():
-                if value is not None:
-                    # 获取字段的帮助文本作为名称
-                    help_text = field_name  # 简化处理
-                    table_data.append([help_text, str(value)])
-
-            return table_data
-
-        except Exception as e:
-            ui_logger.error(f"获取表格数据失败: {e}")
-            return None
-
     @classmethod
     def cleanup_temp_dirs(cls, max_age_hours: int = 24):
         """

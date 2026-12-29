@@ -60,15 +60,13 @@ def get_db_data(read_only=True):
     将数据库记录投影为 pandas DataFrame。
     占位行（stock_code 空 / NULL）由调用方按需过滤；这里返回全部行。
     """
-    from src.db.repository.base import _ModelToDict
+    from src.db import StatementRepository
     from src.db.db_connector import get_db
 
-    db = get_db()
-
-    # 这里走的是"所有公司"的扫描而非单公司 ReportKey，因此直接 filter_records
-    balance_rows = db.filter_records("consolidated_balance_sheet")
-    income_rows = db.filter_records("consolidated_income_statement")
-    cash_flow_rows = db.filter_records("consolidated_cash_flow_statement")
+    statements = StatementRepository(get_db())
+    balance_rows = statements.list_statement_records("consolidated_balance_sheet")
+    income_rows = statements.list_statement_records("consolidated_income_statement")
+    cash_flow_rows = statements.list_statement_records("consolidated_cash_flow_statement")
 
     bs_cols = ["monetary_funds", "total_assets", "total_liabilities",
                "total_owners_equity", "accounts_receivable", "inventory",
@@ -80,10 +78,7 @@ def get_db_data(read_only=True):
 
     def _project(rows, cols):
         fields = ["stock_code", "report_year", "report_period", *cols]
-        records = [_ModelToDict.convert(row) for row in rows]
-        return pd.DataFrame.from_records(
-            (record for record in records if record is not None), columns=fields,
-        )
+        return pd.DataFrame.from_records(rows, columns=fields)
 
     balance_sheet = _project(balance_rows, bs_cols).sort_values("report_year")
     income_stmt = _project(income_rows, is_cols).sort_values("report_year")

@@ -32,3 +32,18 @@ def test_quarterly_comparison_uses_stock_and_period_and_detects_zero(tmp_path, m
     assert results["difference"].tolist() == [7]
     assert summary["报告期"].tolist() == ["H1"]
     assert summary["DB总资产"].tolist() == [0]
+
+
+def test_get_db_data_reads_statement_records_and_accepts_empty_tables(monkeypatch):
+    from src.db import db_connector
+
+    with db_connector.DatabaseConnector("duckdb", ":memory:") as db:
+        db.create_tables()
+        db.insert_record(
+            "consolidated_balance_sheet", company_name="A", stock_code="000001",
+            report_year=2024, report_period="FY", total_assets=7,
+        )
+        monkeypatch.setattr(db_connector, "get_db", lambda: db)
+        balance, income, cash = pdf_db_comparator.get_db_data()
+        assert balance.iloc[0]["total_assets"] == 7
+        assert income.empty and cash.empty
