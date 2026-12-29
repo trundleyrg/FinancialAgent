@@ -363,7 +363,7 @@ def compute_revenue_profit_changes(
             return 0.0
         return round(((last / first) ** (1 / n_years) - 1) * 100, 2)
 
-    n = len(years) - 1
+    n = int(years[-1]) - int(years[0]) if len(years) >= 2 else 0
     rev_cagr = 0.0
     profit_cagr = 0.0
     if n > 0:
@@ -758,8 +758,8 @@ def extract_dividend_info(
     )
 
     # 自由现金流 = 经营现金流 - 购建固定资产等资本支出
-    capex = cash_flow.get("cash_for_fixed_assets", 0) or 0
-    free_cash_flow = operating_cash_flow - capex
+    capex = cash_flow.get("cash_for_fixed_assets")
+    free_cash_flow = operating_cash_flow - capex if capex is not None else None
 
     # 分子:优先用申报分红事件(events 纯净,无利息污染)
     events_total = _sum_dividend_from_events(
@@ -790,13 +790,9 @@ def extract_dividend_info(
             (cash_dividend_paid / net_profit * 100) if net_profit > 0 else 0.0
         )
 
-    fcf_coverage = (
-        (free_cash_flow / cash_dividend_paid)
-        if cash_dividend_paid > 0 else 0.0
-    )
-    if payout_source == "not_announced":
-        # 还没到分配节点 → 没有「覆盖率」这回事,不是 0 倍
-        fcf_coverage = None
+    fcf_coverage = None
+    if free_cash_flow is not None and payout_source != "not_announced":
+        fcf_coverage = free_cash_flow / cash_dividend_paid if cash_dividend_paid > 0 else 0.0
 
     # 股息率:每股分红 / 当前股价 × 100
     # 缺 current_price / total_shares / cash_dividend 时返回 None,不强算
@@ -1286,7 +1282,7 @@ def render_dividend_trend_chart(
                 if m.get("operating_revenue") is not None else None  # type: ignore[dict-item]
             ),
             "归母净利润(亿元)": (
-                net_profit / 1e8 if net_profit else None  # type: ignore[dict-item]
+                net_profit / 1e8 if net_profit is not None else None  # type: ignore[dict-item]
             ),
             "分红率(%)": payout_ratio,
         }
