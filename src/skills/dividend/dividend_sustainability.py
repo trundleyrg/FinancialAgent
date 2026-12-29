@@ -683,7 +683,8 @@ def compute_dividend_sustainability(
             (cur - prev) / YI if cur is not None and prev is not None else None
         )
 
-    share_change = _yoy(shares, years, period_by_year)
+    # 总股本始终为 FY 年度口径，不按年中报期过滤同比
+    share_change = _yoy(shares, years, {y: "FY" for y in years})
 
     by_year = [
         {
