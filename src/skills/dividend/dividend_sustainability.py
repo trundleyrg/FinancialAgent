@@ -894,10 +894,9 @@ def compute_operating_stability(
             # 财务费用口径:(营业利润 + 财务费用) ÷ 财务费用
             interest_coverage[y] = (op + fe) / fe
         elif interest_expense_detail[y] is not None and interest_expense_detail[y] > 0 and op is not None:
-            # 财务费用字段缺失(实测 000423 / 600285 五年全 NULL)时,
-            # 退回「利息费用」口径:营业利润 ÷ 利息费用(EBIT / 利息费用)。
-            # 利息费用 ≤ 0(净利息收入)时该倍数没有意义 → None。
-            interest_coverage[y] = op / float(interest_expense_detail[y])
+            # 财务费用字段缺失时退回「利息费用」口径: (营业利润 + 利息费用) ÷ 利息费用（EBIT / 利息费用）。
+            ie = float(interest_expense_detail[y])
+            interest_coverage[y] = (op + ie) / ie
         else:
             interest_coverage[y] = None
 
