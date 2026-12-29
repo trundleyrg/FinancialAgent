@@ -52,8 +52,7 @@ class CapitalChangeEventRepository(BaseRepository):
                 "event_date": str(key[1]),
                 "event_type": key[2],
             }
-            if ev.get("dividend_kind"):
-                filter_kwargs["dividend_kind"] = ev["dividend_kind"]
+            filter_kwargs["dividend_kind"] = ev.get("dividend_kind")
             existing = self.connector.filter_records(
                 "capital_change_events",
                 **filter_kwargs,

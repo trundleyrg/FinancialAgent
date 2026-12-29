@@ -262,7 +262,7 @@ class DuckDBModelAdapter:
         for key, value in kwargs.items():
             if key not in valid_columns:
                 raise ValueError(f"未知列名: {key}")
-            conditions.append(f"{model_class._meta.fields[key].column_name} = ?")
+            conditions.append(f"{model_class._meta.fields[key].column_name} IS NOT DISTINCT FROM ?")
             values.append(value)
         
         sql = f"SELECT * FROM {table_name} WHERE {' AND '.join(conditions)}"
@@ -339,7 +339,7 @@ class DuckDBModelAdapter:
         values: List[Any] = list(updates.values())
         where_clauses: List[str] = []
         for key, value in kwargs.items():
-            where_clauses.append(f"{key} = ?")
+            where_clauses.append(f"{key} IS NOT DISTINCT FROM ?")
             values.append(value)
         sql = (
             f"UPDATE {table_name} SET {', '.join(set_clauses)} "
@@ -504,7 +504,11 @@ class DatabaseConnector:
                     for field in model._meta.sorted_fields:
                         if field.column_name not in columns and not field.primary_key:
                             migrate(migrator.add_column(table, field.column_name, field.clone()))
+                if "capital_change_events" in existing_tables:
+                    self._ensure_capital_event_identity()
                 self.engine.create_tables(tables, safe=True)
+                if "capital_change_events" not in existing_tables:
+                    self._ensure_capital_event_identity()
                 for model in tables:
                     table = model._meta.table_name
                     for field in model._meta.sorted_fields:
@@ -659,6 +663,8 @@ class DatabaseConnector:
 
     def _create_duckdb_model_indexes(self, model_class: Type[Model]) -> None:
         meta = model_class._meta
+        if model_class is CapitalChangeEvent:
+            self._ensure_capital_event_identity()
         for fields, unique in meta.indexes:
             columns = [meta.fields[name].column_name for name in fields]
             index = f"idx_{meta.table_name}_{'_'.join(columns)}"
@@ -670,6 +676,69 @@ class DatabaseConnector:
                 )
             except duckdb.ConstraintException:
                 db_logger.warning("表 %s 存在重复记录，无法创建唯一索引 %s", meta.table_name, index)
+
+    def _ensure_capital_event_identity(self) -> None:
+        """归档重复事件，再建立将空分配类型视为相同值的唯一索引。"""
+        index = "uq_capital_event_identity"
+        if self.database_type == "duckdb":
+            exists = self.execute(
+                "SELECT 1 FROM duckdb_indexes() WHERE index_name = ? "
+                "AND database_name = current_database() AND schema_name = current_schema()",
+                [index],
+            ).fetchone()
+        else:
+            exists = self.execute("SELECT to_regclass(?)", [index]).fetchone()[0]
+        if exists:
+            return
+
+        key = "stock_code, event_date, event_type, (dividend_kind IS NULL), (COALESCE(dividend_kind, ''))"
+        duplicates = f"""
+            SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (
+                    PARTITION BY {key} ORDER BY updated_at DESC NULLS LAST, id DESC
+                ) AS duplicate_rank
+                FROM capital_change_events
+            ) ranked WHERE duplicate_rank > 1
+        """
+        if self.database_type == "duckdb":
+            # DuckDB 建索引时仍能看到同一事务中已删行的旧版本，先提交归档。
+            with self._duckdb_data_transaction():
+                archived = self._archive_duplicate_capital_events(duplicates)
+        else:
+            self.execute("LOCK TABLE capital_change_events IN SHARE ROW EXCLUSIVE MODE")
+            archived = self._archive_duplicate_capital_events(duplicates)
+        self.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON capital_change_events ({key})")
+        if archived:
+            db_logger.warning("已归档 %s 条重复股本事件至 capital_change_events_duplicates", archived)
+
+    @contextmanager
+    def _duckdb_data_transaction(self):
+        self._duckdb_conn.begin()
+        try:
+            yield
+            self._duckdb_conn.commit()
+        except BaseException:
+            self._duckdb_conn.rollback()
+            raise
+
+    def _archive_duplicate_capital_events(self, duplicates: str) -> int:
+        count = self.execute(f"SELECT COUNT(*) FROM ({duplicates}) duplicate_events").fetchone()[0]
+        if count:
+            self.execute("""
+                CREATE TABLE IF NOT EXISTS capital_change_events_duplicates (
+                    event_id BIGINT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    archived_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            self.execute(f"""
+                INSERT INTO capital_change_events_duplicates (event_id, payload_json)
+                SELECT event.id, CAST(row_to_json(event) AS TEXT)
+                FROM capital_change_events event
+                WHERE event.id IN ({duplicates})
+            """)
+            self.execute(f"DELETE FROM capital_change_events WHERE id IN ({duplicates})")
+        return count
 
     def _table_columns(self, table_name: str) -> set[str]:
         """读出 DuckDB 表已有的列名集合。表不存在 → 空集。"""

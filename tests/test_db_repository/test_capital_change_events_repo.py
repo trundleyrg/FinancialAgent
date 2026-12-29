@@ -229,3 +229,45 @@ def test_aggregate_dividend_stats_cutoff_year_includes_boundary_year(
     )
     assert out["event_count"] == 1
     assert out["total_cash_per_10_shares"] == 5.5
+
+
+def test_capital_event_null_kind_uniqueness_and_legacy_archive(tmp_path):
+    import json
+
+    import duckdb
+    import pytest
+
+    from src.db.db_connector import DatabaseConnector
+
+    event = {
+        "company_name": "A", "stock_code": "000001",
+        "report_year": 2024, "report_period": "FY",
+        "event_type": "cash_dividend", "event_date": "2025-06-15",
+        "source": "test",
+    }
+    path = str(tmp_path / "legacy_events.duckdb")
+    with DatabaseConnector("duckdb", path) as connector:
+        connector.create_tables()
+        connector.execute("DROP INDEX uq_capital_event_identity")
+        old_id = connector.insert_record("capital_change_events", **event, cash_per_10_shares=1)
+        newest_id = connector.insert_record("capital_change_events", **event, cash_per_10_shares=2)
+
+    with DatabaseConnector("duckdb", path) as connector:
+        connector.create_tables()
+        connector.create_tables()
+        assert connector.execute("SELECT id FROM capital_change_events").fetchall() == [(newest_id,)]
+        archived = connector.execute(
+            "SELECT event_id, payload_json FROM capital_change_events_duplicates"
+        ).fetchall()
+        assert len(archived) == 1
+        assert archived[0][0] == old_id
+        assert json.loads(archived[0][1])["cash_per_10_shares"] == 1
+
+        connector.insert_record("capital_change_events", **event, dividend_kind="annual")
+        repo = CapitalChangeEventRepository(connector)
+        assert repo.upsert_many([{**event, "cash_per_10_shares": 3}]) == 1
+        assert connector.execute(
+            "SELECT cash_per_10_shares FROM capital_change_events WHERE id = ?", [newest_id],
+        ).fetchone() == (3.0,)
+        with pytest.raises(duckdb.ConstraintException):
+            connector.insert_record("capital_change_events", **event)
