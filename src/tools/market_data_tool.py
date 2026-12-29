@@ -31,9 +31,9 @@ def _ensure_market_prefix(stock_code: str) -> str:
     确保股票代码带有市场前缀
 
     根据代码范围自动判断交易所并补充前缀：
-    - SZ (深圳): 000xxx, 001xxx, 002xxx, 003xxx, 200xxx
-    - SH (上海): 600xxx, 601xxx, 603xxx, 605xxx, 688xxx
-    - BJ (北京): 830xxx, 870xxx, 889xxx
+    - SZ (深圳): 000xxx, 001xxx, 002xxx, 003xxx, 200xxx, 300xxx, 301xxx
+    - SH (上海): 600xxx, 601xxx, 603xxx, 605xxx, 688xxx, 689xxx
+    - BJ (北京): 4xxxxx, 8xxxxx, 920xxx
 
     Args:
         stock_code: 6 位股票代码，如 "000423" 或 "SZ000423"
@@ -44,11 +44,11 @@ def _ensure_market_prefix(stock_code: str) -> str:
     code = _normalize_stock_code(stock_code)
 
     # 已在外部做了标准化，此时 code 一定是 6 位纯数字
-    if code.startswith(("000", "001", "002", "003", "200")):
+    if code.startswith(("000", "001", "002", "003", "200", "300", "301")):
         return "SZ" + code
-    elif code.startswith(("600", "601", "603", "605", "688")):
+    elif code.startswith(("600", "601", "603", "605", "688", "689")):
         return "SH" + code
-    elif code.startswith(("830", "870", "889")):
+    elif code.startswith(("4", "8", "920")):
         return "BJ" + code
     else:
         # 未知代码，默认深交所
@@ -361,7 +361,7 @@ def get_stock_pe_pb_history(
 
 def get_dividend_stats(stock_code: str, years: int = 5) -> Dict[str, Any]:
     """
-    汇总近 `years` 年的分红数据。
+    按公告日期汇总含当年的最近 `years` 个自然年内的分红。
 
     该函数历史上由 `dividend_stock_agent` 引用；`market_data_tool`
     模块此前未提供实现，这里基于 `get_dividend_history` 做兜底：
@@ -391,7 +391,19 @@ def get_dividend_stats(stock_code: str, years: int = 5) -> Dict[str, Any]:
         fallback["error"] = "no dividend history"
         return fallback
 
-    dividend_events = [e for e in history if e.get("event_type") == "分红"]
+    today = datetime.date.today()
+    first_year = today.year - years + 1
+    dividend_events = []
+    for event in history:
+        if event.get("event_type") != "分红":
+            continue
+        try:
+            announced = datetime.date.fromisoformat(str(event.get("report_date"))[:10])
+        except ValueError:
+            continue
+        if first_year <= announced.year and announced <= today:
+            dividend_events.append(event)
+    dividend_events.sort(key=lambda event: str(event["report_date"]), reverse=True)
     fallback["events"] = dividend_events
     fallback["event_count"] = len(dividend_events)
     if dividend_events:
