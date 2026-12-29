@@ -484,7 +484,6 @@ def compute_dividend_sustainability(
     fy_years = _full_years(summary_in, years)
     fy_set = set(fy_years)
     # 每年实际用的报告期 —— 同比按「相同报告期」比较(2026 H1 vs 2025 H1)
-    period_by_year = {y: _period_of(summary_in, y) for y in years}
 
     # ── 逐年:分红总额 / 每股分红 / 拆股 / 中期分配 ──────────────────────────
     dividend_total: Dict[str, Optional[float]] = {}   # 元

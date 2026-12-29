@@ -6,7 +6,6 @@
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple, Type
 
-from src.db.db_connector import DatabaseConnector
 from src.db.models import (
     ConsolidatedBalanceSheet, ParentCompanyBalanceSheet,
     ConsolidatedIncomeStatement, ParentCompanyIncomeStatement,

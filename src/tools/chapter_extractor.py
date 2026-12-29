@@ -7,7 +7,6 @@ chapter_extractor.py     # 负责识别和提取 PDF 指定章节
 import re
 from typing import Any, List, Tuple, Dict, Optional
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from functools import partial
 import os
 
 from src.utils.logger import chapter_logger

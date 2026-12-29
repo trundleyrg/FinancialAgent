@@ -15,7 +15,6 @@ UNIQUE (stock_code, trade_date) 冲突时 UPSERT 实现增量刷新。
 """
 from __future__ import annotations
 
-import datetime
 import logging
 import traceback
 from typing import Any, Dict, List, Optional

@@ -2,10 +2,8 @@
 PDF处理API路由
 """
 import os
-from pathlib import Path
 from typing import Annotated
 from fastapi import APIRouter, UploadFile, File, HTTPException, Query, BackgroundTasks, Depends
-from fastapi.responses import FileResponse
 
 from ui.backend.core.config import UPLOAD_DIR, ALLOWED_EXTENSIONS, MAX_FILE_SIZE
 from ui.backend.models.schemas import ProcessResult, TableInfo, CompanyInfo

@@ -216,11 +216,6 @@ def _invoke_dividend_report(chain, inputs: Dict[str, str]) -> Dict[str, Any]:
         time.sleep(DEFAULT_LLM_RETRY_DELAY)
 
 
-# 多年度财务趋势窗口（向 LLM 提供的近 N 年关键指标时间序列）。
-# - 默认 7 年（以「当前时间估计的最新一份报告」所在年为结尾往前 7 年）。
-# - 可被环境变量 DIVIDEND_TREND_YEARS 覆盖，便于在 CI / smoke test 中换窗口。
-# - run() 形参 trend_years 优先级最高，传 None 时回落到此值。
-
 DESCRIPTION = read_skill_description(SKILL_DIR / "SKILL.md")
 
 

@@ -1048,8 +1048,6 @@ def query_dividend_announcements_and_persist(
     stock_code: str, years: list[int],
 ) -> list[dict]:
     """一站式:query 巨潮权益分派公告 → 下载 PDF → 解析 → 入库。"""
-    from pathlib import Path
-    import os
     dl = CNInfoReportDownloader()
     anns = dl.query_dividend_announcements(stock_code, years)
     print(f"找到 {len(anns)} 条权益分派公告")

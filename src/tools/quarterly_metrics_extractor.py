@@ -164,7 +164,6 @@ class QuarterlyMetricsExtractor:
                 if not rows or len(rows) < 2:
                     continue
 
-                first_cell = normalize_metric_label(rows[0][0])
                 is_header_table = _is_kpi_header_table(rows[0])
 
                 if is_header_table:

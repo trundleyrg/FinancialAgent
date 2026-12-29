@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Callable, Literal
 
 import matplotlib
 import matplotlib.figure

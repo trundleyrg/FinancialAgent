@@ -13,9 +13,7 @@
 """
 from __future__ import annotations
 
-import logging
 import re
-from datetime import date
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -23,7 +21,6 @@ import pandas as pd
 
 from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
-from src.db.models import ShareStructure
 from src.tools.chapter_extractor import PDFChapterExtractor
 from src.utils.logger import manager
 
@@ -151,9 +148,6 @@ def _shares_within_tolerance(
 # PDF 路径:从年报「股份变动情况」表直接读取 total_shares
 # 权威源,长期推荐,绕开 akshare 网络不稳 + cash flow 字段语义错位
 # ──────────────────────────────────────────────────────────────────────────────
-
-import re  # noqa: E402
-from pathlib import Path  # noqa: E402
 
 
 def _find_pdf_path(stock_code: str, year: int, period: str = "FY") -> Path | None:

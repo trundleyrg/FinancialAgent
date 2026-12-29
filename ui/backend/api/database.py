@@ -3,11 +3,10 @@
 """
 from typing import List, Optional, Annotated
 from fastapi import APIRouter, Query, HTTPException, Depends
-from functools import lru_cache
 
 from ui.backend.models.schemas import (
     QueryOptions, CompanyOption, YearOption, PeriodOption,
-    QueryResult, FinancialReport, FinancialMetric
+    QueryResult, FinancialReport
 )
 from ui.backend.services.db_service import DatabaseService
 

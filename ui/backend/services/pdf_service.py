@@ -6,7 +6,6 @@ import uuid
 import pandas as pd
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from dataclasses import dataclass
 import threading
 
 import sys
@@ -14,20 +13,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent.parent.parent))
 
 from src.tools.chapter_extractor import PDFChapterExtractor
 from src.db.db_connector import get_db, save_tables_to_db
-from src.db.table_models import TableWithHeader
 from src.utils.logger import ui_logger
-
-
-@dataclass
-class TableData:
-    """表格数据"""
-    table_name: str
-    table_data: List[List[str]]
-    row_count: int
-    col_count: int
-    page_range: str
-    unit: str
-    column_units: Dict[int, str]
 
 
 from ui.backend.core.config import EXCEL_DIR

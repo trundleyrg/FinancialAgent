@@ -2,10 +2,8 @@
 表格相关的数据模型定义
 """
 
-from dataclasses import dataclass, field
-from typing import List, Tuple, Dict, Optional
-from peewee import Model, CharField, IntegerField, FloatField, TextField, AutoField
-from src.db.models import db
+from dataclasses import dataclass
+from typing import List, Tuple
 
 
 @dataclass

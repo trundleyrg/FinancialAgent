@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import datetime
 import logging
-import traceback
 from typing import Any, Dict, Optional
 
 import akshare as ak
@@ -23,7 +22,6 @@ from src.config import YI
 from src.tools.stock_code import normalize_stock_code as _normalize_code
 from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
-from src.db.models import StockMarketSnapshot
 
 logger = logging.getLogger("Tools.MarketSnapshot")
 

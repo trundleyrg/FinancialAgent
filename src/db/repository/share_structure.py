@@ -1,7 +1,6 @@
 """ShareStructureRepository — 股份结构快照（变动后）。"""
 from typing import Any, Dict, List, Optional
 
-from src.db.db_connector import DatabaseConnector
 from src.db.repository.base import BaseRepository
 from src.db.repository.keys import ReportKey
 

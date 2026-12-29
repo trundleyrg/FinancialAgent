@@ -2,11 +2,10 @@
 FastAPI 主应用
 财务报告分析系统 - FastAPI 后端服务
 """
-import os
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from ui.backend.api import pdf, database

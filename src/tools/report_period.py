@@ -36,7 +36,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from src.config import PERIOD_FALLBACK_ORDER as PERIODS_BY_COVERAGE, PERIOD_MONTHS
+from src.config import PERIOD_FALLBACK_ORDER as PERIODS_BY_COVERAGE
+from src.config import PERIOD_MONTHS as PERIOD_MONTHS
 
 # 定期报告的披露月份(用于说明,见模块 docstring)
 DISCLOSURE_MONTH: Dict[str, int] = {"FY": 4, "Q1": 4, "H1": 8, "Q3": 10}

@@ -17,7 +17,7 @@ chapter_extractor / quarterly_metrics_extractor / script/extract_financial_state
 因此跨页表格合并的行为与引擎改造前完全一致。
 """
 import fitz  # PyMuPDF
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 from src.utils.logger import chapter_logger
 

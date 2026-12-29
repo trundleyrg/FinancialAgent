@@ -15,7 +15,6 @@
 - 行业专用项标注「金融企业专用」「保险企业专用」「证券企业专用」
 - 同一中文名出现在报表不同位置时，使用不同英文名 + help_text 备注区分
 """
-from typing import Optional, List
 from datetime import datetime
 from enum import Enum
 from peewee import *

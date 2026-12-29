@@ -1,7 +1,6 @@
 """MetricRepository — financial_metrics 查询（含 report join）。"""
 from typing import Any, Dict, List, Optional, Tuple
 
-from src.db.db_connector import DatabaseConnector
 from src.db.repository.base import BaseRepository, _ModelToDict
 from src.db.repository.keys import ReportKey
 

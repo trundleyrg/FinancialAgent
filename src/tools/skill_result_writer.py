@@ -12,13 +12,11 @@
 from __future__ import annotations
 
 import json
-import logging
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, Optional
 
 from src.db.db_connector import get_db
-from src.db.models import SkillAnalysisResult
 from src.utils.logger import manager
 
 logger = manager.get_logger("Tools.SkillResultWriter", "skill_results.log")

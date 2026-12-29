@@ -14,7 +14,7 @@
     )
 """
 from src.db.repository.keys import ReportKey
-from src.db.repository.base import BaseRepository, _ModelToDict
+from src.db.repository.base import BaseRepository
 from src.db.repository.reports import ReportRepository
 from src.db.repository.statements import (
     StatementRepository,

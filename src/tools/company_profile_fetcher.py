@@ -20,14 +20,12 @@
 """
 from __future__ import annotations
 
-import logging
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
 from src.db.db_connector import get_db
-from src.db.models import CompanyBusinessSegment, CompanyProfile
 from src.tools.net_guard import DEFAULT_TIMEOUT, call_with_timeout
 from src.utils.logger import manager
 
