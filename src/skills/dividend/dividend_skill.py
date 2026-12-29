@@ -5,12 +5,15 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from langchain_core.exceptions import OutputParserException
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
+from src.config import DEFAULT_LLM_RETRY_DELAY
 from src.graph.state import FinancialState
 from src.skills._loader import read_skill_description
 from src.skills.dividend.dividend_report import build_dividend_report
@@ -183,6 +186,28 @@ def _llm_output_truncated(result: Dict[str, Any]) -> bool:
     if not points:
         return True
     return any(_looks_truncated(p) for p in points)
+
+def _invoke_dividend_report(chain, inputs: Dict[str, str]) -> Dict[str, Any]:
+    """对 JSON 解析失败和内容残缺共用三次请求预算。"""
+    last_partial = None
+    for attempt in range(1, 4):
+        try:
+            result = _normalize_llm_result(chain.invoke(inputs))
+        except OutputParserException as exc:
+            logger.warning("红利报告 JSON 解析失败，第 %s 次尝试: %s", attempt, exc)
+            if attempt == 3:
+                if last_partial is None:
+                    raise
+                return last_partial
+        else:
+            if not _llm_output_truncated(result):
+                return result
+            last_partial = result
+            if attempt == 3:
+                return result
+            logger.warning("红利报告内容残缺，第 %s 次尝试", attempt)
+        time.sleep(DEFAULT_LLM_RETRY_DELAY)
+
 
 # 多年度财务趋势窗口（向 LLM 提供的近 N 年关键指标时间序列）。
 # - 默认 5 年（与「连续分红年限」口径一致）。
@@ -358,7 +383,7 @@ def run(
                 debt_by_year[y] = bs  # compute_debt_breakdown 直接吃这字段
             # 最新年份的指标(供 skill 写入 dividend_info)
             if multi_year_summary:
-                latest_year = max(multi_year_summary.keys())
+                latest_year = max(multi_year_summary.keys(), key=int)
                 i, ni, _t, i_pct, _ni_pct = compute_debt_breakdown(
                     debt_by_year.get(latest_year) or {}
                 )
@@ -415,9 +440,11 @@ def run(
                         "period": analysis_period,
                         "operating_revenue": prev_inc.get("operating_revenue"),
                         "net_profit": (
-                            prev_inc.get("net_profit_attributable_to_parent")
-                            or prev_inc.get("net_profit")
-                            or prev_inc.get("total_profit")
+                            prev_inc["net_profit_attributable_to_parent"]
+                            if prev_inc.get("net_profit_attributable_to_parent") is not None
+                            else prev_inc.get("net_profit")
+                            if prev_inc.get("net_profit") is not None
+                            else prev_inc.get("total_profit")
                         ),
                         "net_cash_from_operations": (
                             prev_cf.get("net_cash_from_operations")
@@ -595,49 +622,13 @@ def run(
                 ])
                 | llm | JsonOutputParser()
             )
-            raw_result = None
-            # 整链重试：MiniMax M3.1-Flash-Preview 偶发返回空 → JsonOutputParser
-            # 抛 OutputParserException（"Invalid json output"）。链级重试可覆盖
-            # LLM 层 4 次空响应仍未恢复的情况。
-            import time as _time
-            for _chain_attempt in range(3):
-                try:
-                    raw_result = chain.invoke({"system": system_msg, "user": user_msg})
-                    break
-                except Exception as chain_exc:
-                    if "Invalid json output" in str(chain_exc) and _chain_attempt < 2:
-                        _time.sleep(1.5)
-                        continue
-                    raise chain_exc
-
-            # 输出**残缺**也要重试:MiniMax 偶尔返回被 max_tokens 截断的
-            # JSON —— 能解析,但字符串在半句处结束(实测 600285 2026:依据停在
-            # 「…2023年3.32、2024年」,劣势/关注点整段丢失)。
-            # 这种输出会让报告里出现半句话,必须重试而不是照抄。
-            for _trunc_attempt in range(3):
-                normalized = _normalize_llm_result(raw_result)
-                if not _llm_output_truncated(normalized):
-                    break
-                logger.warning(
-                    "LLM 输出残缺(第 %d 次):优势 %d 条 / 劣势 %d 条 / 关注点 %d 条,"
-                    "重试",
-                    _trunc_attempt + 1,
-                    len(normalized.get("strengths") or []),
-                    len(normalized.get("weaknesses") or []),
-                    len(normalized.get("watch_items") or []),
-                )
-                if _trunc_attempt == 2:
-                    break
-                _time.sleep(2.0)
-                raw_result = chain.invoke(
-                    {"system": system_msg, "user": user_msg},
-                )
+            raw_result = _invoke_dividend_report(chain, {"system": system_msg, "user": user_msg})
 
         # 清洗：补齐 strengths / weaknesses / watch_items，丢掉任何评分字段。
         result = _normalize_llm_result(raw_result)
-        if _llm_output_truncated(result):
+        if llm is not None and _llm_output_truncated(result):
             logger.warning(
-                "LLM 输出仍残缺(重试 3 次后):优势 %d 条 / 劣势 %d 条 / 关注点 %d 条",
+                "LLM 输出仍残缺(共尝试 3 次后):优势 %d 条 / 劣势 %d 条 / 关注点 %d 条",
                 len(result.get("strengths") or []),
                 len(result.get("weaknesses") or []),
                 len(result.get("watch_items") or []),

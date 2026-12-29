@@ -45,3 +45,22 @@ def test_optional_plot_dependencies_do_not_leave_invalid_png(tmp_path, monkeypat
     assert table.loc["Q1", "2024"] == 8.0
     assert not debt_path.exists()
     assert not quarterly_path.exists()
+
+
+def test_report_retries_incomplete_and_invalid_json_in_same_budget(monkeypatch):
+    from unittest.mock import Mock
+
+    from langchain_core.exceptions import OutputParserException
+    from src.skills.dividend import dividend_skill
+
+    monkeypatch.setattr(dividend_skill.time, "sleep", lambda _: None)
+    complete = {
+        "strengths": [{"point": "盈利稳定。", "evidence": "经营现金流覆盖指标完整。"}],
+        "weaknesses": [],
+        "watch_items": [],
+        "summary": "估值需结合历史表现。",
+    }
+    chain = Mock()
+    chain.invoke.side_effect = [{}, OutputParserException("bad JSON"), complete]
+    assert dividend_skill._invoke_dividend_report(chain, {}) == complete
+    assert chain.invoke.call_count == 3
