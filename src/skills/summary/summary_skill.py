@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from uuid import uuid4
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict
@@ -106,6 +107,26 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
                 "fundamental_analysis": fundamental_analysis,
             },
         )
+
+        try:
+            from src.config import DATA_DIR
+            from src.graph.result_persister import build_markdown_report
+
+            code = str(stock_code or "")
+            if len(code) == 6 and code.isascii() and code.isdigit():
+                folder = DATA_DIR / code / "memory"
+                folder.mkdir(parents=True, exist_ok=True)
+                report = build_markdown_report({
+                    "session_info": {"company": company_name, "stock_code": code},
+                    "cyclical_analysis": cyclical_analysis,
+                    "fundamental_analysis": fundamental_analysis,
+                    "summary": result,
+                }, memory_dir=folder)
+                target = folder / f"综合分析报告_{uuid4().hex}.md"
+                target.write_text(report, encoding="utf-8")
+                result["report_path"] = str(target)
+        except (OSError, TypeError, ValueError, AttributeError) as exc:
+            logger.warning("写入综合分析报告失败: %s", exc)
 
         return {
             "summary": result,
