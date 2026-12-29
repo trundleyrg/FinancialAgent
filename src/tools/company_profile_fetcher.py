@@ -211,6 +211,8 @@ def fetch_business_segments(stock_code: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for _, row in df.iterrows():
         rd = row.get("报告日期")
+        if pd.isna(rd):
+            continue
         if isinstance(rd, str):
             try:
                 rd = datetime.fromisoformat(rd.strip().replace("/", "-")).date()
