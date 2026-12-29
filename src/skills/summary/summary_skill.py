@@ -12,6 +12,7 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from src.graph.state import FinancialState
 from src.skills._loader import read_skill_description
+from src.skills.summary.summary_tools import analysis_weights, risk_reward_ratio
 from src.tools.skill_result_writer import save_skill_result
 
 logger = logging.getLogger("Skills.Summary")
@@ -56,9 +57,15 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
     logger.info("开始总结分析: %s (%s)", company_name, stock_code)
 
     try:
+        weights = analysis_weights((cyclical_analysis or {}).get("cycle_position"))
+        prices = (fundamental_analysis or {}).get("price_targets") or {}
+        ratio = risk_reward_ratio(prices.get("current"), prices.get("target"), prices.get("stop"))
+
         # 1. 拼装 prompt（通过占位符注入，避免 JSON 花括号被当成模板变量）
         system_msg = (
             _INSTRUCTION
+            + "\n\n## 计算口径\n"
+            + json.dumps({"analysis_weights": weights, "risk_reward_ratio": ratio}, ensure_ascii=False)
             + "\n\n## 周期股分析结果\n"
             + json.dumps(cyclical_analysis or {}, ensure_ascii=False, indent=2, default=str)
             + "\n\n## 红利股分析结果\n"
@@ -82,6 +89,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
 
         # 3. 注入时间戳（与原 summary_agent 行为一致）
         result["analysis_timestamp"] = datetime.now().isoformat()
+        result["analysis_weights"] = weights
+        result["risk_reward_ratio"] = ratio
 
         logger.info(
             "总结分析完成: %s, 综合评级: %s",
