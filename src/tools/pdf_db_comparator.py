@@ -14,10 +14,8 @@ if __name__ == "__main__" and not __package__:
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from src.config import PDF_COMPARISON_TOLERANCE_PCT
 from src.tools.chapter_extractor import PDFChapterExtractor
-
-# 数值差异容忍度：超过该百分比记为不一致
-_DIFF_PCT_THRESHOLD = 0.01
 
 # 各报表提取的关键指标：字段名 -> 首列项目名必须**全部包含**的关键词
 _STATEMENT_FIELD_KEYWORDS = {
@@ -183,7 +181,7 @@ def _compare_statement(pdf_result, db_record, table_name, db_frame, year,
 
         if pdf_val is not None and db_val is not None and not pd.isna(db_val):
             diff_pct = abs(pdf_val - db_val) / abs(db_val) * 100 if db_val else None
-            differs = pdf_val != 0 if diff_pct is None else diff_pct > _DIFF_PCT_THRESHOLD
+            differs = pdf_val != 0 if diff_pct is None else diff_pct > PDF_COMPARISON_TOLERANCE_PCT
             if differs:
                 inconsistencies.append({
                     'filename': filename,

@@ -6,6 +6,8 @@
 from typing import Dict, Any, Optional, List, Callable
 import logging
 
+from src.config import DAYS_PER_YEAR
+
 logger = logging.getLogger("Agent.Calculation")
 
 
@@ -344,7 +346,7 @@ def calculate_cyclical_metrics(
         # 存货周转天数 (简化计算)
         inventory_turnover = 0.0
         if operating_cost > 0 and inventory > 0:
-            inventory_turnover = (inventory / operating_cost) * 365
+            inventory_turnover = (inventory / operating_cost) * DAYS_PER_YEAR
 
         # 固定资产周转率
         fixed_asset_turnover = _safe_divide(revenue, fixed_assets) if fixed_assets > 0 else 0.0

@@ -31,6 +31,8 @@ dividend skill 重构后的核心模块。设计原则:
 from __future__ import annotations
 
 import math
+from src.config import DIVIDEND_DPS_CUT_TOLERANCE
+
 from typing import Any, Dict, Iterable, List, Optional
 
 from src.skills.dividend.dividend_tools import (
@@ -586,7 +588,7 @@ def compute_dividend_sustainability(
         if y not in fy_set or prev_year not in fy_set:
             continue
         cur, prev = dps[y], dps[prev_year]
-        if cur is not None and prev is not None and cur < prev - 0.01:
+        if cur is not None and prev is not None and cur < prev - DIVIDEND_DPS_CUT_TOLERANCE:
             dps_cut_years.append(_fmt_year_period(summary_in, y))
 
     # ── 逐年:支付能力 ───────────────────────────────────────────────────────

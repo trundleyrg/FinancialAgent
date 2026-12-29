@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.config import CAPITAL_EVENT_MATCH_MAX_DAYS
 from src.tools.net_guard import call_network
 from src.utils.logger import manager
 
@@ -175,7 +176,7 @@ def _merge_cninfo_meta(
                     if cand_date is None:
                         cn_match = cand
                         break
-                    if abs((cand_date - ev_date).days) <= 120:
+                    if abs((cand_date - ev_date).days) <= CAPITAL_EVENT_MATCH_MAX_DAYS:
                         cn_match = cand
                         break
         if cn_match is None:

@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
-from src.config import DEFAULT_LOOKBACK_DAYS
+from src.config import DEFAULT_LOOKBACK_DAYS, MIN_VALUATION_PERCENTILE_SAMPLES
 from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
 
@@ -323,7 +323,7 @@ def _percentile_of(sorted_vals: List[float], current: float) -> float:
 def compute_valuation_percentile(
     history: Dict[str, Any],
     current: Dict[str, Any],
-    min_samples: int = 3,
+    min_samples: int = MIN_VALUATION_PERCENTILE_SAMPLES,
 ) -> Dict[str, Dict[str, Any]]:
     """算 PE / PB 当前值在历史区间中的分位。
 
@@ -375,7 +375,7 @@ def load_valuation_percentile(
     stock_code: str,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
-    min_samples: int = 3,
+    min_samples: int = MIN_VALUATION_PERCENTILE_SAMPLES,
 ) -> Dict[str, Dict[str, Any]]:
     """一站式:读 ``stock_market_snapshot`` 历史 → 算 PE/PB 分位。
 

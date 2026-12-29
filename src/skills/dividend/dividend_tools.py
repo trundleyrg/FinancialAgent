@@ -7,7 +7,12 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from src.config import DEFAULT_DIVIDEND_STATS_YEARS, DEFAULT_QUARTERLY_REVENUE_YEARS
+from src.config import (
+    DEFAULT_DIVIDEND_STATS_YEARS,
+    DEFAULT_QUARTERLY_REVENUE_YEARS,
+    DIVIDEND_STABILITY_MAX_YEARS,
+    FINANCIAL_CHART_DPI,
+)
 from src.db.db_connector import get_db
 from src.tools.market_data_tool import get_dividend_stats
 
@@ -108,8 +113,8 @@ def _compute_dividend_stability_years(
         return 0
     years = 0
     partial_current = period not in ("FY", "", None)
-    # 计数上限 10 年;扫描范围放宽,因为年中分析时要额外扫过「当年还没公告」那一年
-    for back in range(0, 20):
+    # 年中分析时最多额外扫描当年尚未公告的分配。
+    for back in range(DIVIDEND_STABILITY_MAX_YEARS + int(partial_current)):
         year = current_year - back
         row = conn.execute(
             """
@@ -132,7 +137,7 @@ def _compute_dividend_stability_years(
             continue
         else:
             break
-        if years >= 10:
+        if years >= DIVIDEND_STABILITY_MAX_YEARS:
             break
     return years
 
@@ -498,7 +503,7 @@ def render_debt_structure_chart(
         ax.set_axis_off()
         fig.tight_layout()
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(output_path, dpi=120, bbox_inches="tight")
+        fig.savefig(output_path, dpi=FINANCIAL_CHART_DPI, bbox_inches="tight")
         plt.close(fig)
         return Path(output_path)
 
@@ -541,7 +546,7 @@ def render_debt_structure_chart(
 
     fig.tight_layout()
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=120, bbox_inches="tight")
+    fig.savefig(output_path, dpi=FINANCIAL_CHART_DPI, bbox_inches="tight")
     plt.close(fig)
     return Path(output_path)
 
@@ -1132,7 +1137,7 @@ def render_quarterly_revenue_chart(
         ax.set_axis_off()
         fig.tight_layout()
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(output_path, dpi=120, bbox_inches="tight")
+        fig.savefig(output_path, dpi=FINANCIAL_CHART_DPI, bbox_inches="tight")
         plt.close(fig)
         return output_path, table
 
@@ -1172,7 +1177,7 @@ def render_quarterly_revenue_chart(
 
     fig.tight_layout()
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=120, bbox_inches="tight")
+    fig.savefig(output_path, dpi=FINANCIAL_CHART_DPI, bbox_inches="tight")
     plt.close(fig)
     return output_path, table
 

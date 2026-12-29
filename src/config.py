@@ -46,6 +46,14 @@ PERIOD_MONTHS: dict[str, int] = {"FY": 12, "H1": 6, "Q3": 9, "Q1": 3}
 PERIOD_FALLBACK_ORDER: tuple[str, ...] = ("FY", "Q3", "H1", "Q1")
 FULL_YEAR_PERIODS: tuple[str, ...] = ("FY", "")
 
+DIVIDEND_STABILITY_MAX_YEARS: int = 10
+DIVIDEND_DPS_CUT_TOLERANCE: float = 0.01
+CAPITAL_EVENT_MATCH_MAX_DAYS: int = 120
+MIN_CYCLE_EARNINGS_YEARS: int = 3
+MIN_VALUATION_PERCENTILE_SAMPLES: int = 3
+PDF_COMPARISON_TOLERANCE_PCT: float = 0.01
+FINANCIAL_CHART_DPI: int = 120
+
 # --- 金额与换算常量 ---
 YI: float = 1e8
 WAN: float = 1e4

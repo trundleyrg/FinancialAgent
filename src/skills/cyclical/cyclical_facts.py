@@ -20,6 +20,8 @@
 """
 from __future__ import annotations
 
+from src.config import DAYS_PER_YEAR, MIN_CYCLE_EARNINGS_YEARS
+
 from typing import Any, Dict, List, Optional
 
 # 报告期 → 覆盖月数(与 dividend._PERIOD_MONTHS 同口径)
@@ -110,7 +112,7 @@ def compute_cyclical_facts(
         )
         # 存货周转天数:用**年化**营业成本,否则半年数据会算成全年口径的两倍
         inv_days = (
-            inv / cost_a * 365
+            inv / cost_a * DAYS_PER_YEAR
             if inv is not None and cost_a and cost_a > 0 else None
         )
         # 总资产周转率(简化:年化营收 / 总资产)
@@ -217,7 +219,7 @@ def compute_cycle_valuation(
     average = sum(earnings) / len(earnings) if earnings else None
     replacement = _num(replacement_asset_cost)
     cape = None
-    if cap and cap > 0 and price_index and base_year and len(annual) >= 3:
+    if cap and cap > 0 and price_index and base_year and len(annual) >= MIN_CYCLE_EARNINGS_YEARS:
         base = _num(price_index.get(base_year))
         indexes = {year: _num(price_index.get(year)) for year in annual}
         if base and base > 0 and all(index and index > 0 for index in indexes.values()):
@@ -227,7 +229,7 @@ def compute_cycle_valuation(
     return {
         "cape": cape,
         "nominal_cycle_pe": round(cap / average, 2)
-        if cap and cap > 0 and len(earnings) >= 3 and average and average > 0 else None,
+        if cap and cap > 0 and len(earnings) >= MIN_CYCLE_EARNINGS_YEARS and average and average > 0 else None,
         "annual_earnings_count": len(earnings),
         "market_cap_to_replacement_cost": round(cap / replacement, 2)
         if cap and cap > 0 and replacement and replacement > 0 else None,
