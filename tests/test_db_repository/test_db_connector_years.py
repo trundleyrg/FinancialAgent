@@ -46,3 +46,28 @@ def test_get_all_report_years_distinct_desc(tmp_duckdb_connector):
         source_file="x",
     )
     assert conn.get_all_report_years() == [2024, 2023, 2022]
+
+
+def test_get_db_honors_explicit_backend_and_address(monkeypatch):
+    from src.db import db_connector as module
+
+    monkeypatch.delenv("DATABASE", raising=False)
+    monkeypatch.setenv("DUCKDB_DB_PATH", ":memory:")
+    monkeypatch.setenv("POSTGRES_DB_URL", "postgresql://localhost/unused")
+    monkeypatch.setattr(module, "_db_connectors", {})
+    monkeypatch.setattr(DatabaseConnector, "_init_postgresql", lambda self, url: None)
+    monkeypatch.setattr(DatabaseConnector, "create_tables", lambda self: None)
+
+    duck = module.get_db()
+    pg = module.get_db("postgresql")
+    other_pg = module.get_db("postgresql", "postgresql://localhost/another")
+    assert duck.database_type == "duckdb"
+    assert pg.database_type == "postgresql"
+    assert other_pg is not pg
+    assert module.get_db("DUCKDB") is duck
+    assert module.get_db("postgresql") is pg
+    duck.close()
+    assert module.get_db("postgresql") is pg
+    reopened = module.get_db()
+    assert reopened is not duck
+    reopened.close()

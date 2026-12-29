@@ -4,6 +4,7 @@
 """
 import os
 import re
+from functools import wraps
 from dotenv import load_dotenv
 
 # Pre-compiled regexes used by _normalize_row when parsing Chinese parent-company
@@ -66,13 +67,48 @@ from src.db.models import (
     QuarterlyFinancialMetrics,
     CompanyProfile, CompanyBusinessSegment,
 )
+from src.config import DEFAULT_DUCKDB_PATH
 from src.utils.logger import db_logger
 import threading
 
 # 加载环境变量
 load_dotenv()
 
-_db_lock = threading.Lock()
+_db_lock = threading.RLock()
+_model_binding_lock = threading.RLock()
+_DATABASE_MODELS = (
+    FinancialReport, FinancialMetric,
+    ConsolidatedBalanceSheet, ParentCompanyBalanceSheet,
+    ConsolidatedIncomeStatement, ParentCompanyIncomeStatement,
+    ConsolidatedCashFlowStatement, ParentCompanyCashFlowStatement,
+    ShareStructure, CapitalChangeEvent, QuarterlyFinancialMetrics,
+    SkillAnalysisResult, StockDailyPrice, StockMarketSnapshot,
+    CompanyProfile, CompanyBusinessSegment,
+)
+
+
+def _using_postgresql_models(method):
+    @wraps(method)
+    def bound(self, *args, **kwargs):
+        if self.database_type != "postgresql":
+            return method(self, *args, **kwargs)
+        # Peewee 的模型绑定是全局状态，操作期间绑定到当前连接并在退出时恢复。
+        with _model_binding_lock, self.engine.bind_ctx(_DATABASE_MODELS):
+            return method(self, *args, **kwargs)
+
+    return bound
+
+
+def _database_settings(database_type, database_url):
+    backend = (database_type or os.getenv("DATABASE") or "duckdb").strip().lower()
+    if backend == "duckdb":
+        return backend, str(database_url or os.getenv("DUCKDB_DB_PATH") or DEFAULT_DUCKDB_PATH)
+    if backend == "postgresql":
+        url = database_url or os.getenv("POSTGRES_DB_URL")
+        if not url:
+            raise ValueError("环境变量 POSTGRES_DB_URL 未设置")
+        return backend, url
+    raise ValueError(f"不支持的数据库类型: {backend}")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -384,11 +420,7 @@ class DatabaseConnector:
         :param database_type: 数据库类型 ('postgresql' 或 'duckdb')，如果为 None，则从环境变量读取
         :param database_url: 数据库连接字符串，如果为 None，则根据数据库类型使用默认值
         """
-        if database_type is None:
-            database_type = os.getenv("DATABASE")
-            if database_type is None:
-                raise ValueError("环境变量 DATABASE 未设置")
-            database_type = database_type.lower()
+        database_type, database_url = _database_settings(database_type, database_url)
 
         self.database_type = database_type
         self._duckdb_conn = None
@@ -404,15 +436,9 @@ class DatabaseConnector:
 
     def _init_postgresql(self, database_url: str = None):
         """初始化PostgreSQL连接"""
-        if database_url is None:
-            database_url = os.getenv("POSTGRES_DB_URL")
-            if database_url is None:
-                raise ValueError("环境变量 POSTGRES_DB_URL 未设置")
-        
         from playhouse.db_url import connect
 
         self.engine = connect(database_url)
-        db.initialize(self.engine)
         self._register_timestamp_signals()
 
     @property
@@ -429,11 +455,6 @@ class DatabaseConnector:
 
     def _init_duckdb(self, database_url: str = None):
         """初始化DuckDB连接"""
-        if database_url is None:
-            database_url = os.getenv("DUCKDB_DB_PATH")
-            if database_url is None:
-                raise ValueError("环境变量 DUCKDB_DB_PATH 未设置")
-        
         # 确保数据库目录存在
         db_dir = os.path.dirname(database_url)
         if db_dir and not os.path.exists(db_dir):
@@ -452,7 +473,6 @@ class DatabaseConnector:
 
         # 注册 Peewee pre_save 信号:ORM save() 时自动维护时间戳
         self._register_timestamp_signals()
-        db.initialize(self.engine)
 
     def create_tables(self):
         """创建所有数据表"""
@@ -467,6 +487,7 @@ class DatabaseConnector:
                 ShareStructure, CapitalChangeEvent,
                 SkillAnalysisResult, StockMarketSnapshot,
                 StockDailyPrice,
+    @_using_postgresql_models
                 QuarterlyFinancialMetrics,
                 CompanyProfile, CompanyBusinessSegment,
             ]
@@ -494,8 +515,6 @@ class DatabaseConnector:
                         continue
         适用:
         - Model.create(...) → 内部调 save → 触发自动维护
-        - instance.save() / instance.save(force_insert=True)
-
                 self.engine.create_tables(tables, safe=True)
                 for model in tables:
                     table = model._meta.table_name
@@ -505,6 +524,8 @@ class DatabaseConnector:
                                 f'ALTER TABLE "{table}" ALTER COLUMN "{field.column_name}" '
                                 'SET DEFAULT CURRENT_TIMESTAMP'
                             )
+        - instance.save() / instance.save(force_insert=True)
+
         不适用:
         - bulk_create / insert_many(无 save 调用)— 走 insert_record / update_records,
           已各自内置自动维护
@@ -848,6 +869,7 @@ class DatabaseConnector:
             # 创建模型实例
             instance = model_class(**kwargs)
             return self._duckdb_adapter.create(instance)
+    @_using_postgresql_models
         else:
             # PostgreSQL 使用 Peewee
             instance = model_class.create(**kwargs)
@@ -866,6 +888,7 @@ class DatabaseConnector:
             data: 待插入的列值 dict;**会被修改**(注入 created_at / updated_at)
 
         Returns:
+    @_using_postgresql_models
             新行的 id(int)。出错抛出。
         """
         valid_columns = set(model_class._meta.fields.keys())
@@ -891,6 +914,7 @@ class DatabaseConnector:
             data = self._duckdb_adapter.get_by_id(model_class, record_id)
             if data:
                 return model_class(**data)
+    @_using_postgresql_models
             return None
         else:
             try:
@@ -911,6 +935,7 @@ class DatabaseConnector:
             results = self._duckdb_adapter.filter(model_class, **kwargs)
             return [model_class(**data) for data in results]
         else:
+    @_using_postgresql_models
             query = model_class.select()
             for key, value in kwargs.items():
                 if hasattr(model_class, key):
@@ -931,6 +956,7 @@ class DatabaseConnector:
         if self.database_type == "duckdb":
             return self._duckdb_adapter.update(model_class, record_id, **kwargs)
         else:
+    @_using_postgresql_models
             try:
                 instance = model_class.get(model_class.id == record_id)
                 for key, value in kwargs.items():
@@ -954,6 +980,7 @@ class DatabaseConnector:
             return self._duckdb_adapter.delete(model_class, record_id)
         else:
             try:
+    @_using_postgresql_models
                 instance = model_class.get(model_class.id == record_id)
                 instance.delete_instance()
                 return True
@@ -973,6 +1000,7 @@ class DatabaseConnector:
         防止外部传入未校验 key 拼接成注入；该校验同时为 PostgreSQL
         分支的「hasattr → False 静默跳过 → 全表 UPDATE」补一道防线。
         """
+    @_using_postgresql_models
         if not updates:
             return 0
         if not kwargs:
@@ -1013,6 +1041,7 @@ class DatabaseConnector:
             raise ValueError(
                 "delete_records 需要至少一个过滤条件，避免误删整张表",
             )
+    @_using_postgresql_models
         model_class = self._get_model_class(table_name)
         valid_columns = set(model_class._meta.fields.keys())
         for k in kwargs.keys():
@@ -1041,6 +1070,7 @@ class DatabaseConnector:
             'parent_company_cash_flow_statement',
             'share_structure',
             'capital_change_events',
+    @_using_postgresql_models
             'quarterly_financial_metrics',
             'skill_analysis_results',
             'stock_market_snapshot',
@@ -1095,6 +1125,7 @@ class DatabaseConnector:
             result = (FinancialReport
                       .select(FinancialReport.company_name, FinancialReport.stock_code)
                       .distinct())
+    @_using_postgresql_models
             return [{"company_name": row.company_name, "stock_code": row.stock_code} for row in result]
 
     def get_company_report_years(self, stock_code: str) -> List[int]:
@@ -1110,6 +1141,7 @@ class DatabaseConnector:
             return [row[0] for row in results]
         else:
             result = (FinancialReport
+    @_using_postgresql_models
                       .select(FinancialReport.report_year)
                       .where(FinancialReport.stock_code == stock_code)
                       .distinct()
@@ -1129,6 +1161,7 @@ class DatabaseConnector:
         else:
             result = (FinancialReport
                       .select(FinancialReport.report_year)
+    @_using_postgresql_models
                       .distinct()
                       .order_by(FinancialReport.report_year.desc()))
             return [row.report_year for row in result]
@@ -1180,15 +1213,16 @@ class DatabaseConnector:
 
     def close(self):
         """关闭数据库连接"""
-        global _db_connector
-        if self.database_type == "duckdb" and self._duckdb_conn:
-            self._duckdb_conn.close()
-            self._duckdb_conn = None
-            db_logger.info("DuckDB连接已关闭")
-        elif self.engine is not None and not self.engine.is_closed():
-            self.engine.close()
-        if _db_connector is self:
-            _db_connector = None
+        with _db_lock:
+            if self.database_type == "duckdb" and self._duckdb_conn is not None:
+                self._duckdb_conn.close()
+                self._duckdb_conn = None
+                db_logger.info("DuckDB连接已关闭")
+            elif self.engine is not None and not self.engine.is_closed():
+                self.engine.close()
+            for key, connector in list(_db_connectors.items()):
+                if connector is self:
+                    del _db_connectors[key]
 
     def __enter__(self):
         """上下文管理器入口"""
@@ -1754,19 +1788,24 @@ def filter_table_by_period(
     return filtered_table_obj
 
 
-# ============ 全局单例 ============
-_db_connector: Optional[DatabaseConnector] = None
+# ============ 按后端和连接地址缓存 ============
+_db_connectors: dict[tuple[str, str], DatabaseConnector] = {}
 
 
 def get_db(database_type: str = None, database_url: str = None) -> DatabaseConnector:
-    """获取数据库连接器单例（线程安全）。"""
-    global _db_connector
-    if _db_connector is None:
-        with _db_lock:
-            if _db_connector is None:
-                _db_connector = DatabaseConnector(database_type, database_url)
-                _db_connector.create_tables()
-    return _db_connector
+    """显式后端优先，其次使用环境配置，默认 DuckDB。"""
+    key = _database_settings(database_type, database_url)
+    with _db_lock:
+        connector = _db_connectors.get(key)
+        if connector is None:
+            connector = DatabaseConnector(*key)
+            try:
+                connector.create_tables()
+            except Exception:
+                connector.close()
+                raise
+            _db_connectors[key] = connector
+        return connector
 
 
 def _fill_share_structure_totals_fallback(
