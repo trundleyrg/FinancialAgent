@@ -58,7 +58,7 @@ from contextlib import contextmanager
 
 # 导入所有模型
 from src.db.models import (
-    FinancialReport, FinancialMetric, ReportPeriod, db,
+    FinancialReport, FinancialMetric, ReportPeriod,
     ConsolidatedBalanceSheet, ParentCompanyBalanceSheet,
     ConsolidatedIncomeStatement, ParentCompanyIncomeStatement,
     ConsolidatedCashFlowStatement, ParentCompanyCashFlowStatement,
@@ -474,6 +474,7 @@ class DatabaseConnector:
         # 注册 Peewee pre_save 信号:ORM save() 时自动维护时间戳
         self._register_timestamp_signals()
 
+    @_using_postgresql_models
     def create_tables(self):
         """创建所有数据表"""
         if self.database_type == "duckdb":
@@ -487,7 +488,6 @@ class DatabaseConnector:
                 ShareStructure, CapitalChangeEvent,
                 SkillAnalysisResult, StockMarketSnapshot,
                 StockDailyPrice,
-    @_using_postgresql_models
                 QuarterlyFinancialMetrics,
                 CompanyProfile, CompanyBusinessSegment,
             ]
@@ -498,23 +498,12 @@ class DatabaseConnector:
                 migrator = PostgresqlMigrator(self.engine)
                 for model in tables:
                     table = model._meta.table_name
+                    if table not in existing_tables:
+                        continue
                     columns = {column.name for column in self.engine.get_columns(table)}
                     for field in model._meta.sorted_fields:
                         if field.column_name not in columns and not field.primary_key:
                             migrate(migrator.add_column(table, field.column_name, field.clone()))
-            db_logger.info("PostgreSQL表格创建完成")
-
-    def _register_timestamp_signals(self):
-        """注册 Peewee Model.save() 自动维护时间戳(monkey-patch)。
-
-        ⚠️ Peewee 本身没有 pre_save 信号模块(曾试图 `import peewee.signals` 失败),
-        所以这里走 monkey-patch 路线:在每个 Model 类上替换 `save` 方法,
-        包一层,调用前自动维护 created_at / updated_at。
-
-                    if table not in existing_tables:
-                        continue
-        适用:
-        - Model.create(...) → 内部调 save → 触发自动维护
                 self.engine.create_tables(tables, safe=True)
                 for model in tables:
                     table = model._meta.table_name
@@ -524,6 +513,17 @@ class DatabaseConnector:
                                 f'ALTER TABLE "{table}" ALTER COLUMN "{field.column_name}" '
                                 'SET DEFAULT CURRENT_TIMESTAMP'
                             )
+            db_logger.info("PostgreSQL表格创建完成")
+
+    def _register_timestamp_signals(self):
+        """注册 Peewee Model.save() 自动维护时间戳(monkey-patch)。
+
+        ⚠️ Peewee 本身没有 pre_save 信号模块(曾试图 `import peewee.signals` 失败),
+        所以这里走 monkey-patch 路线:在每个 Model 类上替换 `save` 方法,
+        包一层,调用前自动维护 created_at / updated_at。
+
+        适用:
+        - Model.create(...) → 内部调 save → 触发自动维护
         - instance.save() / instance.save(force_insert=True)
 
         不适用:
@@ -856,6 +856,7 @@ class DatabaseConnector:
             raise ValueError(f"未知的表名: {table_name}")
         return model_map[table_name]
 
+    @_using_postgresql_models
     def insert_record(self, table_name: str, **kwargs) -> int:
         """
         通用创建记录方法
@@ -869,12 +870,12 @@ class DatabaseConnector:
             # 创建模型实例
             instance = model_class(**kwargs)
             return self._duckdb_adapter.create(instance)
-    @_using_postgresql_models
         else:
             # PostgreSQL 使用 Peewee
             instance = model_class.create(**kwargs)
             return instance.id
 
+    @_using_postgresql_models
     def insert(
         self, model_class: Type[Model], data: Dict[str, Any],
     ) -> int:
@@ -888,7 +889,6 @@ class DatabaseConnector:
             data: 待插入的列值 dict;**会被修改**(注入 created_at / updated_at)
 
         Returns:
-    @_using_postgresql_models
             新行的 id(int)。出错抛出。
         """
         valid_columns = set(model_class._meta.fields.keys())
@@ -901,6 +901,7 @@ class DatabaseConnector:
         instance = model_class.create(**data)
         return int(instance.id)
 
+    @_using_postgresql_models
     def get_by_id(self, table_name: str, record_id: int) -> Optional[Model]:
         """
         通用根据 ID 查询记录方法
@@ -914,7 +915,6 @@ class DatabaseConnector:
             data = self._duckdb_adapter.get_by_id(model_class, record_id)
             if data:
                 return model_class(**data)
-    @_using_postgresql_models
             return None
         else:
             try:
@@ -922,6 +922,7 @@ class DatabaseConnector:
             except model_class.DoesNotExist:
                 return None
 
+    @_using_postgresql_models
     def filter_records(self, table_name: str, **kwargs) -> List[Model]:
         """
         通用条件查询记录方法
@@ -935,7 +936,6 @@ class DatabaseConnector:
             results = self._duckdb_adapter.filter(model_class, **kwargs)
             return [model_class(**data) for data in results]
         else:
-    @_using_postgresql_models
             query = model_class.select()
             for key, value in kwargs.items():
                 if hasattr(model_class, key):
@@ -943,6 +943,7 @@ class DatabaseConnector:
                     query = query.where(field == value)
             return list(query)
 
+    @_using_postgresql_models
     def update_record(self, table_name: str, record_id: int, **kwargs) -> bool:
         """
         通用更新记录方法
@@ -956,7 +957,6 @@ class DatabaseConnector:
         if self.database_type == "duckdb":
             return self._duckdb_adapter.update(model_class, record_id, **kwargs)
         else:
-    @_using_postgresql_models
             try:
                 instance = model_class.get(model_class.id == record_id)
                 for key, value in kwargs.items():
@@ -967,6 +967,7 @@ class DatabaseConnector:
             except model_class.DoesNotExist:
                 return False
 
+    @_using_postgresql_models
     def delete_record(self, table_name: str, record_id: int) -> bool:
         """
         通用删除记录方法
@@ -980,13 +981,13 @@ class DatabaseConnector:
             return self._duckdb_adapter.delete(model_class, record_id)
         else:
             try:
-    @_using_postgresql_models
                 instance = model_class.get(model_class.id == record_id)
                 instance.delete_instance()
                 return True
             except model_class.DoesNotExist:
                 return False
 
+    @_using_postgresql_models
     def update_records(
         self, table_name: str, updates: Dict[str, Any], **kwargs: Any,
     ) -> int:
@@ -1000,7 +1001,6 @@ class DatabaseConnector:
         防止外部传入未校验 key 拼接成注入；该校验同时为 PostgreSQL
         分支的「hasattr → False 静默跳过 → 全表 UPDATE」补一道防线。
         """
-    @_using_postgresql_models
         if not updates:
             return 0
         if not kwargs:
@@ -1028,6 +1028,7 @@ class DatabaseConnector:
                 query = query.where(field == value)
         return query.execute()
 
+    @_using_postgresql_models
     def delete_records(self, table_name: str, **kwargs: Any) -> int:
         """通用按条件批量删除。返回受影响的行数。
 
@@ -1041,7 +1042,6 @@ class DatabaseConnector:
             raise ValueError(
                 "delete_records 需要至少一个过滤条件，避免误删整张表",
             )
-    @_using_postgresql_models
         model_class = self._get_model_class(table_name)
         valid_columns = set(model_class._meta.fields.keys())
         for k in kwargs.keys():
@@ -1057,6 +1057,7 @@ class DatabaseConnector:
                 query = query.where(field == value)
         return query.execute()
 
+    @_using_postgresql_models
     def drop_tables(self):
         """删除所有数据表"""
         # 定义所有表名（按依赖关系倒序，先删子表）
@@ -1070,7 +1071,6 @@ class DatabaseConnector:
             'parent_company_cash_flow_statement',
             'share_structure',
             'capital_change_events',
-    @_using_postgresql_models
             'quarterly_financial_metrics',
             'skill_analysis_results',
             'stock_market_snapshot',
@@ -1112,6 +1112,7 @@ class DatabaseConnector:
             'metrics': metrics
         }
 
+    @_using_postgresql_models
     def get_all_companies(self) -> List[Dict[str, Any]]:
         """获取所有公司的列表（去重）"""
         if self.database_type == "duckdb":
@@ -1125,9 +1126,9 @@ class DatabaseConnector:
             result = (FinancialReport
                       .select(FinancialReport.company_name, FinancialReport.stock_code)
                       .distinct())
-    @_using_postgresql_models
             return [{"company_name": row.company_name, "stock_code": row.stock_code} for row in result]
 
+    @_using_postgresql_models
     def get_company_report_years(self, stock_code: str) -> List[int]:
         """获取指定公司的所有报告年份"""
         if self.database_type == "duckdb":
@@ -1141,13 +1142,13 @@ class DatabaseConnector:
             return [row[0] for row in results]
         else:
             result = (FinancialReport
-    @_using_postgresql_models
                       .select(FinancialReport.report_year)
                       .where(FinancialReport.stock_code == stock_code)
                       .distinct()
                       .order_by(FinancialReport.report_year.desc()))
             return [row.report_year for row in result]
 
+    @_using_postgresql_models
     def get_all_report_years(self) -> List[int]:
         """获取所有公司全部报告年份（去重，按年份倒序）。"""
         if self.database_type == "duckdb":
@@ -1161,7 +1162,6 @@ class DatabaseConnector:
         else:
             result = (FinancialReport
                       .select(FinancialReport.report_year)
-    @_using_postgresql_models
                       .distinct()
                       .order_by(FinancialReport.report_year.desc()))
             return [row.report_year for row in result]
