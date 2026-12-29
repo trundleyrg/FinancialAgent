@@ -23,9 +23,7 @@ FinancialAgent 统一入口
   python main.py qrun <code> [year ...]            季报完整流程 download→parse
   python main.py batch <file>                     批量处理(file 每行: code year)
 
-默认参数:
-  code = 600285    羚锐制药
-  year = 2024
+下载和批处理命令省略年份时使用 2024。
 """
 from __future__ import annotations
 
@@ -37,6 +35,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.config import DEFAULT_TREND_YEARS, RUN_DATA_DIR
 from src.db.db_connector import get_db, save_tables_to_db
 from src.skills.dividend.dividend_skill import run as run_dividend_skill
 from src.tools.chapter_extractor import PDFChapterExtractor
@@ -44,8 +43,6 @@ from src.tools.report_period import select_analysis_period
 from src.tools.download_cninfo_reports import CNInfoReportDownloader
 from src.utils.llm_client import AIClient
 from src.utils.logger import main_logger
-
-# 默认 demo 数据(以 600285 羚锐制药 2024 年报为参考流程)
 
 DEFAULT_YEAR = 2024
 
@@ -65,7 +62,7 @@ def list_local_report_pdfs(stock_code: str, periods) -> list[Path]:
     用严格正则区分年报与季报 —— 宽泛的 glob 会把 `..._2025Q1.pdf`
     当成 2025 年年报,导致重复下载。
     """
-    pdf_dir = Path("data") / stock_code
+    pdf_dir = RUN_DATA_DIR / stock_code
     if not pdf_dir.is_dir():
         return []
     out = []
@@ -179,7 +176,7 @@ def parse_pdf_to_db(pdf_path: Path) -> dict[str, int]:
         main_tables = extractor.extract_main_tables()
 
         # 保存到 Excel(便于人工检查，带上 report_period 避免多期次互相覆盖)
-        excel_base = f"./data/excel/{company_short_name}_{report_year}_{report_period}"
+        excel_base = str(RUN_DATA_DIR / "excel" / f"{company_short_name}_{report_year}_{report_period}")
         os.makedirs(excel_base, exist_ok=True)
         for table_name, table_obj in main_tables.items():
             # 防御性:fallback 偶发返非 TableWithHeader 类型(如 600285 2020 PDF 的"股份变动情况")
@@ -281,7 +278,7 @@ def run_dividend_analysis(
     stock_code: str,
     year: int | None = None,
     *,
-    trend_years: int = 7,
+    trend_years: int = DEFAULT_TREND_YEARS,
     use_llm: bool = True,
 ) -> dict:
     """Step 4:跑红利股分析。
@@ -341,7 +338,7 @@ def run_dividend_analysis(
     )
 
     # 列出生成的报告文件
-    memory_dir = Path("data") / stock_code / "memory"
+    memory_dir = RUN_DATA_DIR / stock_code / "memory"
     md_files = sorted(memory_dir.glob("分析报告_分红_*.md"))
     main_logger.info("分红报告文件: %s", [f.name for f in md_files])
     return delta
@@ -351,7 +348,7 @@ def run_cyclical_analysis(
     stock_code: str,
     year: int | None = None,
     *,
-    trend_years: int = 7,
+    trend_years: int = DEFAULT_TREND_YEARS,
     use_llm: bool = True,
 ) -> dict:
     """跑周期股分析(cyclical skill)。
@@ -411,7 +408,7 @@ def run_cyclical_analysis(
         (delta.get("cyclical_analysis") or {}).get("cycle_position"),
     )
 
-    memory_dir = Path("data") / stock_code / "memory"
+    memory_dir = RUN_DATA_DIR / stock_code / "memory"
     md_files = sorted(memory_dir.glob("分析报告_周期_*.md"))
     main_logger.info("周期报告文件: %s", [f.name for f in md_files])
     return delta
@@ -455,7 +452,7 @@ def full_pipeline(
     stock_code: str,
     years: list[int],
     *,
-    trend_years: int = 7,
+    trend_years: int = DEFAULT_TREND_YEARS,
 ) -> None:
     """完整流程:download → parse → 分红事件刷新 → analyze。
 

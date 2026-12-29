@@ -7,6 +7,15 @@ import requests
 import time
 import re
 import logging
+from pathlib import Path
+
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from src.config import (
+    CNINFO_DOWNLOAD_DELAY, CNINFO_DOWNLOAD_TIMEOUT, CNINFO_LOOKUP_TIMEOUT,
+    CNINFO_PAGE_DELAY, CNINFO_QUERY_TIMEOUT, DATA_DIR, RUN_DATA_DIR,
+)
 
 # 配置日志
 logging.basicConfig(
@@ -89,7 +98,7 @@ class CNInfoReportDownloader:
         """获取股票信息，包括orgId和板块（按代码查询）"""
         url = "http://www.cninfo.com.cn/new/data/szse_stock.json"
         try:
-            resp = self.session.get(url, headers=self.headers, timeout=10)
+            resp = self.session.get(url, headers=self.headers, timeout=CNINFO_LOOKUP_TIMEOUT)
             resp.raise_for_status()
             stock_list = resp.json().get("stockList", [])
 
@@ -99,7 +108,7 @@ class CNInfoReportDownloader:
 
             # 如果szse没找到，尝试sse
             url = "http://www.cninfo.com.cn/new/data/sse_stock.json"
-            resp = self.session.get(url, headers=self.headers, timeout=10)
+            resp = self.session.get(url, headers=self.headers, timeout=CNINFO_LOOKUP_TIMEOUT)
             resp.raise_for_status()
             stock_list = resp.json().get("stockList", [])
 
@@ -124,11 +133,11 @@ class CNInfoReportDownloader:
 
         try:
             # 并行请求两市数据
-            resp_sz = self.session.get(url_sz, headers=self.headers, timeout=10)
+            resp_sz = self.session.get(url_sz, headers=self.headers, timeout=CNINFO_LOOKUP_TIMEOUT)
             resp_sz.raise_for_status()
             stock_list_sz = resp_sz.json().get("stockList", [])
 
-            resp_sh = self.session.get(url_sh, headers=self.headers, timeout=10)
+            resp_sh = self.session.get(url_sh, headers=self.headers, timeout=CNINFO_LOOKUP_TIMEOUT)
             resp_sh.raise_for_status()
             stock_list_sh = resp_sh.json().get("stockList", [])
 
@@ -264,7 +273,7 @@ class CNInfoReportDownloader:
             }
 
             try:
-                resp = self.session.post(url, data=data, headers=self.headers, timeout=15)
+                resp = self.session.post(url, data=data, headers=self.headers, timeout=CNINFO_QUERY_TIMEOUT)
                 resp.raise_for_status()
                 result = resp.json()
                 announcements = result.get('announcements') or [] or []
@@ -294,7 +303,7 @@ class CNInfoReportDownloader:
                 found_valid = True
                 break  # 同一年度同一类型只取一份
 
-            time.sleep(0.5)  # 避免请求过快
+            time.sleep(CNINFO_PAGE_DELAY)  # 避免请求过快
 
         return reports
 
@@ -353,7 +362,7 @@ class CNInfoReportDownloader:
         
         try:
             logger.info(f"  下载中: {filename}")
-            resp = self.session.get(pdf_url, headers=download_headers, timeout=60)
+            resp = self.session.get(pdf_url, headers=download_headers, timeout=CNINFO_DOWNLOAD_TIMEOUT)
             resp.raise_for_status()
 
             full_path = os.path.join(save_path, filename)
@@ -398,7 +407,7 @@ class CNInfoReportDownloader:
             'plate': plate, 'secid': '',
         }
         try:
-            resp = self.session.post(url, data=data, headers=self.headers, timeout=15)
+            resp = self.session.post(url, data=data, headers=self.headers, timeout=CNINFO_QUERY_TIMEOUT)
             resp.raise_for_status()
             announcements = resp.json().get('announcements') or []
         except Exception as exc:
@@ -469,8 +478,7 @@ class CNInfoReportDownloader:
         print(f"orgId: {stock_info['orgId']}, 板块: {stock_info['plate']}")
         
         # 固定保存路径: 项目根目录/data/{code}/
-        project_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-        save_dir = save_dir or os.path.join(project_root, 'data', stock_info['code'])
+        save_dir = save_dir or (DATA_DIR / stock_info["code"])
 
         os.makedirs(save_dir, exist_ok=True)
         logger.info(f"保存目录: {save_dir}")
@@ -507,7 +515,7 @@ class CNInfoReportDownloader:
             if self.download_pdf(report['adjunctUrl'], save_dir, filename):
                 success_count += 1
 
-            time.sleep(1)  # 避免下载过快
+            time.sleep(CNINFO_DOWNLOAD_DELAY)  # 避免下载过快
 
         logger.info(f"\n下载完成: 成功 {success_count}/{len(reports)}")
         print(f"\n下载完成: 成功 {success_count}/{len(reports)}")
@@ -1045,7 +1053,7 @@ def query_dividend_announcements_and_persist(
     dl = CNInfoReportDownloader()
     anns = dl.query_dividend_announcements(stock_code, years)
     print(f"找到 {len(anns)} 条权益分派公告")
-    pdf_dir = Path("data") / stock_code / "dividend_announcements"
+    pdf_dir = RUN_DATA_DIR / stock_code / "dividend_announcements"
     pdf_dir.mkdir(parents=True, exist_ok=True)
 
     events = []
@@ -1060,7 +1068,7 @@ def query_dividend_announcements_and_persist(
             r = dl.session.get(url, headers={
                 'User-Agent': 'Mozilla/5.0',
                 'Referer': 'http://www.cninfo.com.cn/',
-            }, timeout=60)
+            }, timeout=CNINFO_DOWNLOAD_TIMEOUT)
             r.raise_for_status()
             local.write_bytes(r.content)
         except Exception as exc:

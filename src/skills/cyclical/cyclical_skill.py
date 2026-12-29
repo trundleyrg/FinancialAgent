@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
+from src.config import DEFAULT_TREND_YEARS, RUN_DATA_DIR
 from src.graph.state import FinancialState
 from src.skills.cyclical.cyclical_business import build_business_context
 from src.skills.cyclical.cyclical_facts import compute_cyclical_facts, compute_cycle_valuation
@@ -43,8 +44,6 @@ _USER_PROMPT = (
 
 DESCRIPTION = read_skill_description(SKILL_DIR / "SKILL.md")
 
-# 多年周期指标的窗口长度(与 dividend 的 DEFAULT_TREND_YEARS 一致)
-DEFAULT_TREND_YEARS = 7
 
 # LLM 输出里必须丢掉的评分 / 评级字段 —— 与 dividend skill 口径一致:
 # 本项目不做个股分数评价,评级由 summary skill 统一给。
@@ -304,7 +303,7 @@ def run(
         markdown_path: str | None = None
         if stock_code and report_year:
             try:
-                memory_dir = Path("data") / stock_code / "memory"
+                memory_dir = RUN_DATA_DIR / stock_code / "memory"
                 memory_dir.mkdir(parents=True, exist_ok=True)
                 md_path = memory_dir / (
                     f"分析报告_周期_{company_name}_{stock_code}_{report_year}.md"

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import time
 from pathlib import Path
@@ -13,7 +12,14 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
-from src.config import DEFAULT_LLM_RETRY_DELAY
+from src.config import (
+    DEFAULT_DIVIDEND_STATS_YEARS,
+    DEFAULT_LLM_RETRY_DELAY,
+    DEFAULT_QUARTERLY_REVENUE_YEARS,
+    DEFAULT_TREND_YEARS,
+    DIVIDEND_REPORT_MAX_ATTEMPTS,
+    RUN_DATA_DIR,
+)
 from src.graph.state import FinancialState
 from src.skills._loader import read_skill_description
 from src.skills.dividend.dividend_report import build_dividend_report
@@ -190,12 +196,12 @@ def _llm_output_truncated(result: Dict[str, Any]) -> bool:
 def _invoke_dividend_report(chain, inputs: Dict[str, str]) -> Dict[str, Any]:
     """对 JSON 解析失败和内容残缺共用三次请求预算。"""
     last_partial = None
-    for attempt in range(1, 4):
+    for attempt in range(1, DIVIDEND_REPORT_MAX_ATTEMPTS + 1):
         try:
             result = _normalize_llm_result(chain.invoke(inputs))
         except OutputParserException as exc:
             logger.warning("红利报告 JSON 解析失败，第 %s 次尝试: %s", attempt, exc)
-            if attempt == 3:
+            if attempt == DIVIDEND_REPORT_MAX_ATTEMPTS:
                 if last_partial is None:
                     raise
                 return last_partial
@@ -203,17 +209,16 @@ def _invoke_dividend_report(chain, inputs: Dict[str, str]) -> Dict[str, Any]:
             if not _llm_output_truncated(result):
                 return result
             last_partial = result
-            if attempt == 3:
+            if attempt == DIVIDEND_REPORT_MAX_ATTEMPTS:
                 return result
             logger.warning("红利报告内容残缺，第 %s 次尝试", attempt)
         time.sleep(DEFAULT_LLM_RETRY_DELAY)
 
 
 # 多年度财务趋势窗口（向 LLM 提供的近 N 年关键指标时间序列）。
-# - 默认 5 年（与「连续分红年限」口径一致）。
+# - 默认 7 年（以「当前时间估计的最新一份报告」所在年为结尾往前 7 年）。
 # - 可被环境变量 DIVIDEND_TREND_YEARS 覆盖，便于在 CI / smoke test 中换窗口。
 # - run() 形参 trend_years 优先级最高，传 None 时回落到此值。
-DEFAULT_TREND_YEARS = int(os.environ.get("DIVIDEND_TREND_YEARS", "5"))
 
 DESCRIPTION = read_skill_description(SKILL_DIR / "SKILL.md")
 
@@ -306,7 +311,7 @@ def run(
     Args:
         state: FinancialState（必传）。
         llm: 已构造好的 LangChain LLM 实例。
-        trend_years: 多年财务时间序列窗口长度。None / 缺省 → DEFAULT_TREND_YEARS (默认 5)。
+        trend_years: 多年财务时间序列窗口长度。None / 缺省 → DEFAULT_TREND_YEARS (默认 7)。
     """
     company_name = state.get("company_name")
     stock_code = state.get("stock_code")
@@ -485,7 +490,7 @@ def run(
         pb_ratio: float | None = None
         if stock_code:
             market_data = get_stock_market_data(stock_code)
-            dividend_stats = get_dividend_stats_with_fallback(stock_code, years=5)
+            dividend_stats = get_dividend_stats_with_fallback(stock_code, years=DEFAULT_DIVIDEND_STATS_YEARS)
 
             # 扁平化：从 pe_pb_history 取最近一日的 close/pb，
             # basic_info 不直接含 PE/PB/市值，置为 None 让 LLM 自行处理。
@@ -628,7 +633,8 @@ def run(
         result = _normalize_llm_result(raw_result)
         if llm is not None and _llm_output_truncated(result):
             logger.warning(
-                "LLM 输出仍残缺(共尝试 3 次后):优势 %d 条 / 劣势 %d 条 / 关注点 %d 条",
+                "LLM 输出仍残缺(共尝试 %d 次后):优势 %d 条 / 劣势 %d 条 / 关注点 %d 条",
+                DIVIDEND_REPORT_MAX_ATTEMPTS,
                 len(result.get("strengths") or []),
                 len(result.get("weaknesses") or []),
                 len(result.get("watch_items") or []),
@@ -674,7 +680,7 @@ def run(
         trend_table = None
         if stock_code and report_year:
             try:
-                chart_dir = Path("data") / stock_code / "memory" / "charts"
+                chart_dir = RUN_DATA_DIR / stock_code / "memory" / "charts"
                 chart_dir.mkdir(parents=True, exist_ok=True)
                 png_path = chart_dir / f"dividend_trend_{report_year}.png"
                 csv_path = png_path.with_suffix(".csv")
@@ -710,7 +716,7 @@ def run(
         debt_table_path: str | None = None
         if stock_code and report_year and debt_by_year:
             try:
-                memory_dir = Path("data") / stock_code / "memory"
+                memory_dir = RUN_DATA_DIR / stock_code / "memory"
                 chart_dir = memory_dir / "charts"
                 chart_dir.mkdir(parents=True, exist_ok=True)
                 debt_png = chart_dir / f"debt_structure_{report_year}.png"
@@ -751,16 +757,16 @@ def run(
         if stock_code and report_year:
             try:
                 q_series = query_quarterly_revenue_series(
-                    stock_code, years=2, end_year=report_year,
+                    stock_code, years=DEFAULT_QUARTERLY_REVENUE_YEARS, end_year=report_year,
                 )
                 if not q_series:
                     # 报告期当年没有季报(如年报 2024 但库里已有 2025 季报),
                     # 退回到「表里最新年份」再试一次
                     q_series = query_quarterly_revenue_series(
-                        stock_code, years=2, end_year=None,
+                        stock_code, years=DEFAULT_QUARTERLY_REVENUE_YEARS, end_year=None,
                     )
                 if q_series:
-                    memory_dir = Path("data") / stock_code / "memory"
+                    memory_dir = RUN_DATA_DIR / stock_code / "memory"
                     chart_dir = memory_dir / "charts"
                     chart_dir.mkdir(parents=True, exist_ok=True)
                     q_png = chart_dir / f"quarterly_revenue_{report_year}.png"
@@ -795,7 +801,7 @@ def run(
         markdown_path: str | None = None
         if stock_code and report_year and isinstance(result, dict):
             try:
-                memory_dir = Path("data") / stock_code / "memory"
+                memory_dir = RUN_DATA_DIR / stock_code / "memory"
                 memory_dir.mkdir(parents=True, exist_ok=True)
                 md_filename = (
                     f"分析报告_分红_{company_name}_{stock_code}_{report_year}.md"

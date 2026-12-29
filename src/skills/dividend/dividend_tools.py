@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from src.config import DEFAULT_DIVIDEND_STATS_YEARS, DEFAULT_QUARTERLY_REVENUE_YEARS
 from src.db.db_connector import get_db
 from src.tools.market_data_tool import get_dividend_stats
 
@@ -1006,7 +1007,7 @@ _QUARTER_PERIOD_ORDER = ("Q1", "H1", "Q3")
 
 def query_quarterly_revenue_series(
     stock_code: str,
-    years: int = 2,
+    years: int = DEFAULT_QUARTERLY_REVENUE_YEARS,
     end_year: Optional[int] = None,
 ) -> Dict[str, Dict[str, float]]:
     """取近 N 年季报的营业收入,按「报告期 → 年份 → 营收」组织。
@@ -1177,7 +1178,7 @@ def render_quarterly_revenue_chart(
 
 
 def get_dividend_stats_with_fallback(
-    stock_code: str, years: int = 5,
+    stock_code: str, years: int = DEFAULT_DIVIDEND_STATS_YEARS,
 ) -> Dict[str, Any]:
     """DB 优先读 CapitalChangeEventRepository；空时退到 akshare 实时拉取。"""
     try:

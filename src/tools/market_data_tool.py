@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.config import DEFAULT_DIVIDEND_STATS_YEARS, DEFAULT_LOOKBACK_DAYS
 from src.tools.net_guard import call_network
 from src.tools.capital_change_fetcher import cash_dividend_per_10_shares
 from src.utils.logger import manager
@@ -296,7 +297,7 @@ def get_stock_pe_pb_history(
     if end_date is None:
         end_date = datetime.date.today().isoformat()
     if start_date is None:
-        start_date = (datetime.date.today() - datetime.timedelta(days=365)).isoformat()
+        start_date = (datetime.date.today() - datetime.timedelta(days=DEFAULT_LOOKBACK_DAYS)).isoformat()
 
     # 转换日期格式为 YYYYMMDD
     start_str = start_date.replace("-", "")
@@ -361,7 +362,7 @@ def get_stock_pe_pb_history(
     return result
 
 
-def get_dividend_stats(stock_code: str, years: int = 5) -> Dict[str, Any]:
+def get_dividend_stats(stock_code: str, years: int = DEFAULT_DIVIDEND_STATS_YEARS) -> Dict[str, Any]:
     """
     按公告日期汇总含当年的最近 `years` 个自然年内的分红。
 

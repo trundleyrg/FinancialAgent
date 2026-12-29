@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.config import DEFAULT_LOOKBACK_DAYS
 from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
 
@@ -102,7 +103,7 @@ def _to_number(value: Any) -> Optional[float]:
 
 def extract_valuation_rows(
     stock_code: str,
-    lookback_days: Optional[int] = 365,
+    lookback_days: Optional[int] = DEFAULT_LOOKBACK_DAYS,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
@@ -234,7 +235,7 @@ def save_valuation_snapshots(
 
 def fetch_and_save_valuation(
     stock_code: str,
-    lookback_days: Optional[int] = 365,
+    lookback_days: Optional[int] = DEFAULT_LOOKBACK_DAYS,
 ) -> Dict[str, int]:
     """一站式:抓取 + UPSERT。返回 ``{"inserted": N, "updated": M}``。"""
     rows = extract_valuation_rows(stock_code, lookback_days=lookback_days)

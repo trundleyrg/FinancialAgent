@@ -23,7 +23,8 @@ def _safe_int_env(name: str, default: int) -> int:
 
 
 # --- 路径常量 ---
-DATA_DIR: Path = PROJECT_ROOT / "data"
+RUN_DATA_DIR: Path = Path("data")  # CLI 产物相对运行目录
+DATA_DIR: Path = PROJECT_ROOT / RUN_DATA_DIR
 DEFAULT_DUCKDB_PATH: Path = DATA_DIR / "db" / "financial_data.duckdb"
 DEFAULT_CODE_NAME_CSV: Path = DATA_DIR / "db" / "a_share_code_name.csv"
 DEFAULT_EXCEL_OUTPUT_DIR: Path = DATA_DIR / "output" / "excel"
@@ -56,10 +57,16 @@ DEFAULT_LLM_TEMPERATURE: float = 0.7
 DEFAULT_LLM_MAX_TOKENS: int = 16384
 DEFAULT_LLM_TIMEOUT: int = 120
 DEFAULT_LLM_MAX_RETRIES: int = 3
+DIVIDEND_REPORT_MAX_ATTEMPTS: int = 3
 DEFAULT_LLM_RETRY_DELAY: float = 1.0
 
 # --- 联网默认超时 ---
 DEFAULT_NET_TIMEOUT: float = 20.0
+CNINFO_LOOKUP_TIMEOUT: float = 10.0
+CNINFO_QUERY_TIMEOUT: float = 15.0
+CNINFO_DOWNLOAD_TIMEOUT: float = 60.0
+CNINFO_PAGE_DELAY: float = 0.5
+CNINFO_DOWNLOAD_DELAY: float = 1.0
 
 # --- 日志轮转 ---
 DEFAULT_LOG_MAX_BYTES: int = 10 * 1024 * 1024
