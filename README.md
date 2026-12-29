@@ -1,6 +1,6 @@
 # FinancialAgent
 
-解析上市公司财务报告的 pdf，并保存在数据库中，以供后续分析。
+解析 A 股上市公司的定期报告 PDF，将三张财务报表、季度指标和股本数据入库，并结合分红公告与行情生成分析报告。支持命令行和 Web 界面。
 
 ## 技术架构
 
@@ -13,6 +13,26 @@
 - **FastAPI + 原生 JS**: Web 服务与前端（`ui/backend/` + `ui/frontend/`）
 - **akshare**: 行情、估值、公司业务信息等外部数据抓取
 - **matplotlib / pandas**: 趋势图与表格渲染
+
+## 快速开始
+
+在项目根目录运行。项目使用 Python 3.12，本地开发和测试可使用 Conda 的 `agent` 环境。
+
+```bash
+conda activate agent
+python -m pip install -r requirements.txt
+python main.py
+```
+
+首次配置可参考 [.env.example](.env.example)。DuckDB 是默认数据库。需要模型分析时配置 `MODEL`、`API_KEY` 及模型服务对应的 `AI_API_BASE`。
+
+```bash
+python main.py run 600285 2024
+python main.py cyclical 600285 2024
+python -m ui.backend.main
+```
+
+`run` 会尝试下载年报、解析入库、刷新分红公告并生成红利分析。周期股分析使用已入库的财报。Web 服务默认监听 `127.0.0.1:8000`，前端入口为 `/static/index.html`。
 
 ## 文件结构
 
@@ -62,7 +82,8 @@ FinancialAgent/
 │   │       ├── statements.py # StatementRepository + _STATEMENT_REGISTRY
 │   │       ├── metrics.py    # MetricRepository
 │   │       ├── share_structure.py    # ShareStructureRepository
-│   │       └── capital_change_events.py # CapitalChangeEventRepository
+│   │       ├── capital_change_events.py # CapitalChangeEventRepository
+│   │       └── stock_records.py        # 分析结果、行情及公司资料查询
 │   ├── utils/
 │   │   ├── logger.py         # 日志管理
 │   │   └── llm_client.py     # AI 客户端（基于 LangChain OpenAI）
@@ -138,6 +159,15 @@ frontmatter 的 `name` 与目录名一致；图节点统一通过 `src.skills.ru
 调用。**skill 包内所有文件名都带 skill 名前缀**（`dividend_skill.py` / `dividend_tools.py` …），
 避免不同 skill 出现同名 `skill.py` / `tools.py`。
 
+### 分红与估值口径
+
+- 分红按利润归属年记录，事件标识由股票代码、事件日期、事件类型和分配性质组成。公告提供现金分红总额时优先使用该金额。查询成功但没有分红记录时，分红指标留空。只有事件源不可用时才使用现金流量表的相关字段作带来源标记的估算。
+- 分红率达到或超过 100% 时，同时检查经营现金流和自由现金流的覆盖倍数。自由现金流缺少资本开支输入时留空。
+- 周期股分析会读取主营构成历史。CAPE 需要调用方提供价格指数及基准年，重置成本估值需要独立的重置成本估算。有足够完整年报时可提供名义周期市盈率。
+- 汇总分析可通过 `FinancialAgentsGraph.propagate(..., valuation_scenarios=...)` 接收基准和悲观情景。传入同一预测期的 `base_eps`、`base_pe`、`downside_eps`、`downside_pe`，可附 `source`。基准价和悲观价分别由预测 EPS 乘以对应 PE。只有悲观价低于当前收盘价且基准价高于当前收盘价时才计算收益风险比，缺少有效输入时会说明原因。
+
+周期股与红利股报告默认写入运行目录下的 `data/{stock_code}/memory/`，图表保存在其 `charts/` 子目录。
+
 ## 可视化工具
 
 `src/tools/visualization.py` 提供 3 个公开 API:
@@ -146,7 +176,7 @@ frontmatter 的 `name` 与目录名一致；图节点统一通过 `src.skills.ru
 - `plot_multi_series_trend(series, output_path)` — 渲染 PNG 趋势图
 - `render_trend_chart_and_table(series, output_path)` — 一步到位（写图 + 返回表）
 
-按指标数量自动选择布局：1 → single，2 → twinx，3+ → subplot。
+按指标数量自动选择布局，1 个指标用单图，2 个指标用双纵轴，3 个及以上用子图。指定 `value_formatter` 可格式化纵轴刻度和表格值。
 
 最小示例：
 
@@ -177,9 +207,13 @@ table.to_csv("trend.csv")
 
 ## 数据库查询层
 
-项目在 `src/db/db_connector.py`（CRUD/DDL/PDF-parse/Excel）之上构建了一套**统一的查询层** `src/db/repository/`，作为项目唯一的读入口：
+`get_db()` 默认连接 `data/db/financial_data.duckdb`，可用 `DUCKDB_DB_PATH` 覆盖。设置
+`DATABASE=postgresql` 并配置 `POSTGRES_DB_URL` 可切换默认后端。调用方也可显式指定
+`get_db(database_type="duckdb")` 或 `get_db(database_type="postgresql")`。连接按后端和地址缓存，
+同一进程可使用两个后端。
 
-- **唯一读入口**：所有读路径必须走 repository，禁止直连 `db_connector.filter_records`
+财报读取通过 `src/db/repository/` 组织，底层连接器负责建表、迁移和读写。
+
 - **纯 dict 返回**：消除 Peewee Model / dict 双轨
 - **`ReportKey` 寻址**：`stock_code` / `company_name` / `year` / `period` 一处贯通
 - **缺失数据保持缺失**：跨年/跨期查询中缺失年份不抛错、不填充
@@ -210,8 +244,7 @@ rows = repo.get_multi_year_statement(
 
 DuckDB 是单写者的文件数据库，同一文件被第二个进程打开会报
 `conflicting lock` 或 `Can't open a connection to same database file with a different configuration`。
-**这两种都是「文件被占」，不是文件损坏** —— `db_connector._is_lock_conflict()` 负责识别，
-命中后一律不得删库重建（历史上误判成损坏并删库，曾静默清空一整轮 pipeline 写入的财报数据）。
+连接器会识别这两类打开冲突并报告错误，保留数据库原文件。
 
 ## ⚠️ 报告期间口径：`report_period` 是累计窗口，不是单季
 
@@ -258,6 +291,24 @@ q["YTD"]["operating_revenue"]       # 3,041,361,639.17 → 1-9 月累计
 做同比/环比、算单季增速前务必先确认口径，否则会把 9 个月当 3 个月用。
 
 更多细节见 [`docs/财报三表索引.md`](docs/财报三表索引.md) 的「报告期间口径」。
+
+## 维护与测试
+
+| 操作 | 命令 |
+| --- | --- |
+| 对比季报或年报 PDF 与已入库三表 | `python -m src.tools.pdf_db_comparator --stock-code 600285` |
+| 对比母公司三表 | `python script/verify_parent_company.py 600285` |
+| 下载指定年份的季报夹具 | `python script/fetch_quarterly_fixtures.py 600285 2025` |
+| 运行红利分析冒烟测试 | `python scripts/quick_dividend_smoke.py 600285 2024 --no-llm` |
+
+PDF 对比按股票、报告年度和报告期匹配。样本回填和其他运维工具的用法见 [scripts/README.md](scripts/README.md)。
+
+```bash
+conda activate agent
+python -m pytest tests/test_db_repository tests/test_graph tests/test_pdf_db_comparator.py
+```
+
+未显式设置 `DUCKDB_DB_PATH` 时，测试会使用临时 DuckDB 或本地库的临时副本。部分集成用例需要本地财报 PDF 或已入库数据。
 
 ## 文档索引
 
