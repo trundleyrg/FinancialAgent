@@ -1,75 +1,47 @@
-"""
-图节点属性定义
-
-定义 FinancialAgent 图中所有节点的属性和元数据
-"""
+"""协调流程和按股票类型分派流程的节点说明。"""
 
 from typing import TypedDict
 
 
 class GraphNode(TypedDict):
-    """节点定义，包含名称、描述和类型"""
-    name: str                      # 节点名称
-    description: str              # 节点描述
-    agent_type: str               # 节点类型: coordinator/cyclical/fundamental/summary
+    name: str
+    description: str
+    agent_type: str
 
 
-# 图中所有节点的注册表
-NODES = {
-    # ========== 协调器节点（同步操作）==========
-    "parse_pdf": GraphNode(
-        name="parse_pdf",
-        description="解析 PDF 文件，提取文本、表格和公司信息",
-        agent_type="coordinator"
-    ),
+_NODE_DETAILS = {
+    "check_data_availability": ("coordinator", "检查历史财务数据是否满足分析要求"),
+    "fetch_capital_changes": ("coordinator", "抓取并保存股本变动事件"),
+    "parse_pdf": ("coordinator", "解析 PDF 并提取报告信息"),
+    "extract_financial_data": ("coordinator", "提取财务报表"),
+    "save_to_database": ("coordinator", "保存财务数据"),
+    "dispatch_analysis": ("coordinator", "分派周期股和基本面分析"),
+    "run_cyclical_analysis": ("cyclical", "运行周期股分析"),
+    "run_fundamental_analysis": ("fundamental", "运行基本面分析"),
+    "run_summary": ("summary", "汇总分析并保存综合报告"),
+    "intent_classification": ("coordinator", "识别股票类型与分析意图"),
+    "analysis_cyclical": ("cyclical", "运行周期股分析"),
+    "analysis_dividend": ("dividend", "运行红利股分析"),
+    "analysis_fundamental": ("fundamental", "运行基本面分析"),
+    "aggregate": ("summary", "汇总所选分析并保存综合报告"),
+}
 
-    "extract_financial_data": GraphNode(
-        name="extract_financial_data",
-        description="从 PDF 中提取结构化财务数据",
-        agent_type="coordinator"
-    ),
-
-    "save_to_database": GraphNode(
-        name="save_to_database",
-        description="将提取的财务数据保存到数据库",
-        agent_type="coordinator"
-    ),
-
-    # ========== 分析节点（LLM 调用）==========
-    "run_cyclical_analysis": GraphNode(
-        name="run_cyclical_analysis",
-        description="运行周期股分析，评估行业周期位置和周期股特有风险",
-        agent_type="cyclical"
-    ),
-
-    "run_fundamental_analysis": GraphNode(
-        name="run_fundamental_analysis",
-        description="运行基本面分析，评估公司盈利能力、流动性等",
-        agent_type="fundamental"
-    ),
-
-    "run_summary": GraphNode(
-        name="run_summary",
-        description="综合两种分析结果，生成最终投资建议",
-        agent_type="summary"
-    ),
+NODES: dict[str, GraphNode] = {
+    name: GraphNode(name=name, description=description, agent_type=agent_type)
+    for name, (agent_type, description) in _NODE_DETAILS.items()
 }
 
 
-def get_node_info(node_name: str) -> GraphNode:
-    """获取节点信息"""
+def get_node_info(node_name: str) -> GraphNode | None:
+    """获取节点信息。"""
     return NODES.get(node_name)
 
 
-def get_all_nodes() -> dict:
-    """获取所有节点注册表"""
+def get_all_nodes() -> dict[str, GraphNode]:
+    """获取所有节点信息。"""
     return NODES
 
 
-def get_nodes_by_type(agent_type: str) -> list:
-    """获取指定类型的所有节点"""
-    return [
-        {"name": name, **node}
-        for name, node in NODES.items()
-        if node["agent_type"] == agent_type
-    ]
+def get_nodes_by_type(agent_type: str) -> list[GraphNode]:
+    """获取指定类型的所有节点。"""
+    return [node for node in NODES.values() if node["agent_type"] == agent_type]
