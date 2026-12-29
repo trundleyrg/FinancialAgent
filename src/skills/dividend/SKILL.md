@@ -44,7 +44,7 @@ description: 红利股分析:围绕「分红持续性」与「经营稳定性」
 
 - **连续性**:`consecutive_years_in_window` / `gap_years` / `dps_cagr_pct` / `dps_cut_years`
   —— 有没有断档、每股分红是涨还是降、有没有下调年份。
-- **支付能力**:`payout_ratio_*`(分红率均值、波动、超过 100% 的年份)、
+- **支付能力**:`payout_ratio_*`(分红率均值、波动、达到或超过 100% 的年份)、
   `ocf_coverage_*` / `fcf_coverage_*`(经营 / 自由现金流能否覆盖分红,最小值与不足 1 的年份)、
   `cash_to_dividend_min`(账面现金能付几年)、`payout_with_loss_years`(亏损年份仍分红)。
   分红率是**会计利润口径**,必须与同年的「经营现金流覆盖(倍)」「自由现金流覆盖(倍)」
@@ -72,10 +72,10 @@ description: 红利股分析:围绕「分红持续性」与「经营稳定性」
 
 - **分红率贴近或超过 100% 本身不算劣势**。code 已按同年现金流覆盖能力把
   `payout_over_100_years` 分好三桶,直接用这三个字段,不要自己再去求交集:
-  - `payout_over_100_covered_years` —— 经营现金流覆盖 ≥ 1,现金能覆盖分红,
+  - `payout_over_100_covered_years` —— 经营现金流和自由现金流覆盖均 ≥ 1,现金能覆盖分红,
     分红有真实现金流支撑 → 高分红率是**优势**(分红力度大、可持续),
     **不要**写进劣势;
-  - `payout_over_100_uncovered_years` —— 覆盖 < 1,现金收不回、覆盖不住分红
+  - `payout_over_100_uncovered_years` —— 至少一项覆盖 < 1,现金收不回、覆盖不住分红
     → **劣势 + 关注点**;
   - `payout_over_100_unknown_years` —— 覆盖倍数缺失 → 写进 `watch_items`,
     不下优劣结论。

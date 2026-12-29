@@ -189,7 +189,7 @@ def test_report_summary_rows_show_year_lists():
     """汇总表把年份列表渲染成「2020、2021」,空列表渲染成「无」。"""
     md = _build()
     # 2020 分红率 480% > 100%
-    assert "| 分红率 >100% 的年份 | 2020 |" in md
+    assert "| 分红率 ≥100% 的年份 | 2020 |" in md
     assert "| 断档年份 | 无 |" in md
     assert "| 每股分红下调年份 | 无 |" in md
 
@@ -215,7 +215,7 @@ def test_report_numbers_rounded_and_none_as_na():
 
 
 def test_report_payout_buckets_shown_in_summary():
-    """分红率 >100% 的年份按现金流覆盖能力分桶展示。
+    """分红率 ≥100% 的年份按现金流覆盖能力分桶展示。
 
     规则:「分红率 ≥ 100%」本身不算劣势 —— 覆盖得住(≥1)是优势,
     覆盖不住(<1)才是劣势。
@@ -231,9 +231,9 @@ def test_report_payout_buckets_shown_in_summary():
         _RESULT, facts=facts, company_name="X", stock_code="000001",
         report_year=2021,
     )
-    assert "| 分红率 >100% 的年份 | 2020、2023 |" in md
-    assert "| 分红率 >100% 且现金流覆盖得住(可作优势) | 2020 |" in md
-    assert "| 分红率 >100% 但现金流覆盖不住(是劣势) | 2023 |" in md
+    assert "| 分红率 ≥100% 的年份 | 2020、2023 |" in md
+    assert "| 分红率 ≥100% 且现金流覆盖得住(可作优势) | 2020 |" in md
+    assert "| 分红率 ≥100% 但现金流覆盖不住(是劣势) | 2023 |" in md
     # 口径说明里要讲清这条规则
     assert "本身不是风险信号" in md
 

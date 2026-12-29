@@ -264,10 +264,6 @@ def _below(series: Dict[str, Optional[float]], years: List[str], threshold: floa
     return [y for y in years if series.get(y) is not None and series[y] < threshold]
 
 
-def _above(series: Dict[str, Optional[float]], years: List[str], threshold: float) -> List[str]:
-    return [y for y in years if series.get(y) is not None and series[y] > threshold]
-
-
 def _below_labeled(
     series: Dict[str, Optional[float]],
     years: List[str],
@@ -276,16 +272,6 @@ def _below_labeled(
 ) -> List[str]:
     """``_below`` + 年份带报告期标注(见 ``_fmt_year_period``)。"""
     return [_fmt_year_period(summary_in, y) for y in _below(series, years, threshold)]
-
-
-def _above_labeled(
-    series: Dict[str, Optional[float]],
-    years: List[str],
-    threshold: float,
-    summary_in: Dict[str, Dict[str, Any]],
-) -> List[str]:
-    """``_above`` + 年份带报告期标注(见 ``_fmt_year_period``)。"""
-    return [_fmt_year_period(summary_in, y) for y in _above(series, years, threshold)]
 
 
 def _split_label(bonus: float, capitalized: float) -> str:
@@ -651,6 +637,7 @@ def compute_dividend_sustainability(
     #   covered   : 覆盖 ≥ 1 → 现金支撑得住,可作优势
     #   uncovered : 覆盖 < 1  → 覆盖不住,才构成劣势 + 关注点
     #   unknown   : 覆盖倍数缺失 → 数据不足,不下结论(写 watch_items)
+    payout_over_100_years: List[str] = []
     payout_over_100_covered: List[str] = []
     payout_over_100_uncovered: List[str] = []
     payout_over_100_unknown: List[str] = []
@@ -660,6 +647,7 @@ def compute_dividend_sustainability(
         ocf_c = ocf_cov[y]
         fcf_c = fcf_cov[y]
         label = _fmt_year_period(summary_in, y)
+        payout_over_100_years.append(label)
         if any(value is not None and value < 1 for value in (ocf_c, fcf_c)):
             payout_over_100_uncovered.append(label)
         elif ocf_c is None or fcf_c is None:
@@ -719,8 +707,8 @@ def compute_dividend_sustainability(
         "payout_ratio_std_pct": _r(_std(payout.values())),
         "payout_ratio_min_pct": _r(_min(payout.values())),
         "payout_ratio_max_pct": _r(_max(payout.values())),
-        "payout_over_100_years": _above_labeled(payout, years, 100.0, summary_in),
-        # 分红率 > 100% 的年份按现金流覆盖能力分桶(见上方注释):
+        "payout_over_100_years": payout_over_100_years,
+        # 分红率 ≥ 100% 的年份按现金流覆盖能力分桶(见上方注释):
         # covered=现金支撑得住 / uncovered=覆盖不住 / unknown=覆盖倍数缺失
         "payout_over_100_covered_years": payout_over_100_covered,
         "payout_over_100_uncovered_years": payout_over_100_uncovered,

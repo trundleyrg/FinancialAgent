@@ -226,16 +226,16 @@ def _dividend_summary_rows(
         ("分红率区间(%)", _fmt_range(
             s.get("payout_ratio_min_pct"), s.get("payout_ratio_max_pct"),
         )),
-        ("分红率 >100% 的年份", _fmt_years(s.get("payout_over_100_years"))),
-        # 分红率 >100% 的年份按现金流覆盖能力分桶:
+        ("分红率 ≥100% 的年份", _fmt_years(s.get("payout_over_100_years"))),
+        # 分红率 ≥100% 的年份按现金流覆盖能力分桶:
         # 「覆盖得住」是优点(用真实现金流高分红),「覆盖不住」才是风险。
-        ("分红率 >100% 且现金流覆盖得住(可作优势)", _fmt_years(
+        ("分红率 ≥100% 且现金流覆盖得住(可作优势)", _fmt_years(
             s.get("payout_over_100_covered_years"),
         )),
-        ("分红率 >100% 但现金流覆盖不住(是劣势)", _fmt_years(
+        ("分红率 ≥100% 但现金流覆盖不住(是劣势)", _fmt_years(
             s.get("payout_over_100_uncovered_years"),
         )),
-        ("分红率 >100% 且覆盖倍数缺失(不下结论)", _fmt_years(
+        ("分红率 ≥100% 且覆盖倍数缺失(不下结论)", _fmt_years(
             s.get("payout_over_100_unknown_years"),
         )),
         ("亏损年份仍分红", _fmt_years(s.get("payout_with_loss_years"))),
