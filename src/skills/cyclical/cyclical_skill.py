@@ -247,7 +247,8 @@ def run(
                 summary = build_multi_year_summary(multi_raw)
                 facts = compute_cyclical_facts(summary)
                 valuation.update(compute_cycle_valuation(
-                    valuation.get("market_cap"), summary, market_data.get("replacement_asset_cost"),
+                    valuation.get("market_cap"), summary, state.get("replacement_asset_cost"),
+                    state.get("cyclical_price_index"), state.get("cyclical_price_index_base_year"),
                 ))
             except Exception as exc:
                 logger.warning("多年周期指标计算失败: %s", exc)

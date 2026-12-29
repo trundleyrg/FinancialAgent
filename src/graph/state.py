@@ -2,7 +2,7 @@
 定义 LangGraph 的 State 结构 (TypedDict)
 """
 
-from typing import Annotated, List, TypedDict, Optional, Dict, Any
+from typing import NotRequired, Annotated, List, TypedDict, Optional, Dict, Any
 from operator import add
 
 
@@ -14,6 +14,10 @@ class FinancialState(TypedDict):
     """
     定义 FinancialAgent 的状态结构
     """
+    cyclical_price_index: NotRequired[Dict[str, float]]
+    cyclical_price_index_base_year: NotRequired[str]
+    replacement_asset_cost: NotRequired[float]
+
     # ========== PDF 处理相关 ==========
     # 当前正在处理的 PDF 路径
     pdf_path: str
