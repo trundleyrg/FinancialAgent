@@ -181,7 +181,7 @@ def test_save_upserts_idempotently():
     fake_conn.execute.return_value.fetchall.return_value = []
 
     with patch("src.tools.valuation_fetcher.get_db") as mock_get_db:
-        mock_get_db.return_value._duckdb_conn = fake_conn
+        mock_get_db.return_value.sql = fake_conn
         rows = [{
             "snapshot_date": date(2026, 10, 22),
             "close_price": 20.52,

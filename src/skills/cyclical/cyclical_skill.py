@@ -91,7 +91,7 @@ def _extract_valuation(
         try:
             from src.db.db_connector import get_db
 
-            row = get_db()._duckdb_conn.execute(
+            row = get_db().sql.execute(
                 "SELECT close_price, pe_ratio, pb_ratio, total_market_cap "
                 "FROM stock_market_snapshot WHERE stock_code = ? "
                 "AND close_price IS NOT NULL "

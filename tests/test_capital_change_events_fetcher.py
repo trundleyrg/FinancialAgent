@@ -349,7 +349,7 @@ def test_persist_uses_provided_company_name():
     fake_conn.execute.return_value.fetchone.return_value = None
 
     with _p("src.db.db_connector.get_db") as _gd:
-        _gd.return_value._duckdb_conn = fake_conn
+        _gd.return_value.sql = fake_conn
         events = [{
             "report_year": 2024,
             "cash_per_10_shares": 9.0,
@@ -401,7 +401,7 @@ def test_persist_derives_company_name_from_db_when_not_given():
     fake_conn.execute.side_effect = _execute
 
     with _p("src.db.db_connector.get_db") as _gd:
-        _gd.return_value._duckdb_conn = fake_conn
+        _gd.return_value.sql = fake_conn
         events = [{
             "report_year": 2024,
             "cash_per_10_shares": 9.0,

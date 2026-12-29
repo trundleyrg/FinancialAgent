@@ -409,15 +409,23 @@ class DatabaseConnector:
             if database_url is None:
                 raise ValueError("环境变量 POSTGRES_DB_URL 未设置")
         
-        self.engine = PostgresqlDatabase(
-            database=database_url.split('/')[-1],
-            user=database_url.split('://')[1].split(':')[0],
-            password=database_url.split('@')[0].split(':')[-1],
-            host=database_url.split('@')[1].split(':')[0],
-            port=database_url.split(':')[-1].split('/')[0]
-        )
+        from playhouse.db_url import connect
+
+        self.engine = connect(database_url)
         db.initialize(self.engine)
         self._register_timestamp_signals()
+
+    @property
+    def sql(self):
+        """Execute parameterized application SQL on the configured backend."""
+        return self
+
+    def execute(self, statement: str, params=None):
+        if self.database_type == "duckdb":
+            return self._duckdb_conn.execute(statement, params or [])
+        if params:
+            statement = statement.replace("%", "%%").replace("?", "%s")
+        return self.engine.execute_sql(statement, params)
 
     def _init_duckdb(self, database_url: str = None):
         """初始化DuckDB连接"""
@@ -465,7 +473,7 @@ class DatabaseConnector:
             from playhouse.migrate import PostgresqlMigrator, migrate
 
             with self.engine.atomic():
-                self.engine.create_tables(tables, safe=True)
+                existing_tables = set(self.engine.get_tables())
                 migrator = PostgresqlMigrator(self.engine)
                 for model in tables:
                     table = model._meta.table_name
@@ -482,10 +490,21 @@ class DatabaseConnector:
         所以这里走 monkey-patch 路线:在每个 Model 类上替换 `save` 方法,
         包一层,调用前自动维护 created_at / updated_at。
 
+                    if table not in existing_tables:
+                        continue
         适用:
         - Model.create(...) → 内部调 save → 触发自动维护
         - instance.save() / instance.save(force_insert=True)
 
+                self.engine.create_tables(tables, safe=True)
+                for model in tables:
+                    table = model._meta.table_name
+                    for field in model._meta.sorted_fields:
+                        if field.name in ("created_at", "updated_at"):
+                            self.engine.execute_sql(
+                                f'ALTER TABLE "{table}" ALTER COLUMN "{field.column_name}" '
+                                'SET DEFAULT CURRENT_TIMESTAMP'
+                            )
         不适用:
         - bulk_create / insert_many(无 save 调用)— 走 insert_record / update_records,
           已各自内置自动维护

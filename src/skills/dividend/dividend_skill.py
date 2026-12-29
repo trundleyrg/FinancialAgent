@@ -51,7 +51,7 @@ def _fetch_total_shares(
     if not stock_code:
         return None
     try:
-        row = get_db()._duckdb_conn.execute(
+        row = get_db().sql.execute(
             """
             SELECT total_shares FROM share_structure
             WHERE stock_code = ? AND report_year = ? AND report_period = ?

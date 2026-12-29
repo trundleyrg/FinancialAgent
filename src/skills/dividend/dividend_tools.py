@@ -102,7 +102,7 @@ def _compute_dividend_stability_years(
     （实测 600285 2026：2026 无分配事件 → 立即 break → 0 年）。
     """
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
     except Exception:
         return 0
     years = 0
@@ -552,7 +552,7 @@ def query_dividend_events(
     'FY'),与分析期间无关,因此这里的 ``period`` 参数**被忽略**、固定按 FY 查。
     """
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
     except Exception:
         return []
     rows = conn.execute(
@@ -607,7 +607,7 @@ def query_dividend_events_by_year(
     分红总额退到现金流兜底(含利息,偏大)→「连续分红年限」算成 0。
     """
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
     except Exception:
         return {}
     rows = conn.execute(
@@ -666,7 +666,7 @@ def fetch_total_shares_by_year(
     (股份变动情况只在年报披露),与分析期间无关,因此 ``period`` 参数**被忽略**。
     """
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
     except Exception:
         return {}
     rows = conn.execute(
@@ -886,7 +886,7 @@ def compute_target_returns_table(
 
     # 取总股本(share_structure.carry-forward 由 fetch_total_shares_by_year 提供)
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
         share_row = conn.execute(
             """
             SELECT total_shares FROM share_structure
@@ -1024,7 +1024,7 @@ def query_quarterly_revenue_series(
     if not stock_code:
         return {}
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
     except Exception as exc:
         logger.warning("季报营收查询失败 (%s): %s", stock_code, exc)
         return {}

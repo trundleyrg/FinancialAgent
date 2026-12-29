@@ -63,7 +63,7 @@ def fake_conn():
 def _patch_db(monkeypatch, fake_conn):
     """把 fetcher 内的 get_db() 替换成返回 fake_conn 的 duckdb_conn。"""
     db_mock = MagicMock()
-    db_mock._duckdb_conn = fake_conn
+    db_mock.sql = fake_conn
     monkeypatch.setattr(share_structure_fetcher, "get_db", lambda: db_mock)
 
 

@@ -32,7 +32,7 @@ def _patch_conn(rows):
     conn = MagicMock()
     conn.execute.return_value.fetchall.return_value = rows
     fake_db = MagicMock()
-    fake_db._duckdb_conn = conn
+    fake_db.sql = conn
     return patch.object(
         dividend_tools, "get_db", return_value=fake_db,
     ), conn
@@ -89,7 +89,7 @@ def test_fetch_total_shares_ignores_analysis_period():
     conn = MagicMock()
     conn.execute.return_value.fetchall.return_value = [(2024, 643_976_824.0)]
     fake_db = MagicMock()
-    fake_db._duckdb_conn = conn
+    fake_db.sql = conn
     with patch.object(dividend_tools, "get_db", return_value=fake_db):
         out = dividend_tools.fetch_total_shares_by_year(
             "000423", 2024, 2024, period="H1",
@@ -105,7 +105,7 @@ def test_compute_stability_years_ignores_analysis_period():
     # 每年都有一笔派息事件
     conn.execute.return_value.fetchone.return_value = (1,)
     fake_db = MagicMock()
-    fake_db._duckdb_conn = conn
+    fake_db.sql = conn
     with patch.object(dividend_tools, "get_db", return_value=fake_db):
         years = dividend_tools.compute_dividend_stability_years(
             "000423", 2026, period="H1",

@@ -946,7 +946,7 @@ def persist_dividend_to_db(
     # 是公司全称最可靠的来源)。查不到再退化为空串。
     if not company_name:
         try:
-            row = db._duckdb_conn.execute(
+            row = db.sql.execute(
                 "SELECT company_name FROM consolidated_balance_sheet "
                 "WHERE stock_code=? AND company_name IS NOT NULL "
                 "AND company_name<>'' "
@@ -959,7 +959,7 @@ def persist_dividend_to_db(
 
     # 取 share_structure 表里已有的总股本(每年)
     share_by_year: dict[int, int] = {}
-    rows = db._duckdb_conn.execute(
+    rows = db.sql.execute(
         "SELECT report_year, total_shares FROM share_structure "
         "WHERE stock_code=? AND total_shares IS NOT NULL AND total_shares > 0",
         [stock_code],
@@ -995,7 +995,7 @@ def persist_dividend_to_db(
         # 用 UPDATE 而非「已存在就 skip」是为了支持**重跑刷新**:
         # 公告解析规则改进后(比如新增了「现金分红总额」提取),重跑一次
         # 就该把新字段补进已有行,而不是因为 dedup 命中被跳过。
-        existing = db._duckdb_conn.execute(
+        existing = db.sql.execute(
             "SELECT id FROM capital_change_events "
             "WHERE stock_code=? AND report_year=? AND event_type='cash_dividend' "
             "AND COALESCE(dividend_kind,'annual')=?",
@@ -1003,7 +1003,7 @@ def persist_dividend_to_db(
         ).fetchone()
         if existing:
             row_id = existing[0]
-            db._duckdb_conn.execute(
+            db.sql.execute(
                 "UPDATE capital_change_events SET "
                 " company_name=?, event_date=?, record_date=?, "
                 " cash_per_10_shares=?, total_shares=?, "
@@ -1021,7 +1021,7 @@ def persist_dividend_to_db(
             continue
 
         # 插入
-        db._duckdb_conn.execute(
+        db.sql.execute(
             "INSERT INTO capital_change_events "
             "(company_name, stock_code, report_year, report_period, "
             " event_type, event_date, record_date, cash_per_10_shares, total_shares, "

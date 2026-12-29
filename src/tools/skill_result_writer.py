@@ -113,7 +113,7 @@ def save_skill_result(
     )
 
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
         conn.execute(
             """
             INSERT INTO skill_analysis_results

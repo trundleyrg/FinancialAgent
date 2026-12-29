@@ -154,7 +154,7 @@ def save_snapshot(snap: Dict[str, Any]) -> int:
     from datetime import date as _date
 
     db = get_db()
-    conn = db._duckdb_conn
+    conn = db.sql
 
     code = _normalize_code(snap["stock_code"])
     sdate = snap["snapshot_date"]
@@ -213,7 +213,7 @@ def load_latest_snapshot(stock_code: str) -> Optional[Dict[str, Any]]:
     供 skill 在 akshare 挂掉时 fallback 用。
     """
     db = get_db()
-    conn = db._duckdb_conn
+    conn = db.sql
     rows = conn.execute(
         """
         SELECT stock_code, snapshot_date, close_price, pe_ratio,

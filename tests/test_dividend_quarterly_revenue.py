@@ -43,7 +43,7 @@ def _patch_conn(monkeypatch, rows):
     conn = MagicMock()
     conn.execute.return_value.fetchall.return_value = rows
     fake_db = MagicMock()
-    fake_db._duckdb_conn = conn
+    fake_db.sql = conn
     monkeypatch.setattr(
         "src.skills.dividend.dividend_tools.get_db", lambda: fake_db,
     )

@@ -202,7 +202,7 @@ def save_daily_prices(
         return {"inserted": 0, "updated": 0}
 
     db = get_db()
-    conn = db._duckdb_conn
+    conn = db.sql
     code = _normalize_code(stock_code)
 
     # 先 SELECT 既有 (stock_code, trade_date) 集合,bulk upsert
@@ -280,7 +280,7 @@ def load_daily_prices(
     skill 端在网络挂掉时,可用本函数从 DB 读 close 历史做估值分位等计算。
     """
     db = get_db()
-    conn = db._duckdb_conn
+    conn = db.sql
     code = _normalize_code(stock_code)
     sql = (
         "SELECT trade_date, open_price, high_price, low_price, close_price, volume "
@@ -311,7 +311,7 @@ def load_daily_prices(
 def get_latest_close_price(stock_code: str) -> Optional[float]:
     """读最近一日收盘价(供 skill 取 current_price fallback)。"""
     db = get_db()
-    conn = db._duckdb_conn
+    conn = db.sql
     row = conn.execute(
         "SELECT close_price FROM stock_daily_price "
         "WHERE stock_code=? AND close_price IS NOT NULL "

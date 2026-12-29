@@ -186,7 +186,7 @@ def save_valuation_snapshots(
         return {"inserted": 0, "updated": 0}
 
     db = get_db()
-    conn = db._duckdb_conn
+    conn = db.sql
     code = _normalize_code(stock_code)
 
     dates = [r["snapshot_date"] for r in rows]
@@ -254,7 +254,7 @@ def load_valuation_history(
     供 skill 计算「当前 PE 在历史区间的分位」这类指标。
     """
     db = get_db()
-    conn = db._duckdb_conn
+    conn = db.sql
     code = _normalize_code(stock_code)
     sql = (
         "SELECT snapshot_date, close_price, pe_ratio, pb_ratio, "
@@ -287,7 +287,7 @@ def load_valuation_history(
 def get_latest_valuation(stock_code: str) -> Optional[Dict[str, Any]]:
     """读最近一条估值快照(含 PE/PB),供 skill 直接填估值段。"""
     db = get_db()
-    conn = db._duckdb_conn
+    conn = db.sql
     row = conn.execute(
         "SELECT snapshot_date, close_price, pe_ratio, pb_ratio, "
         "total_market_cap, source FROM stock_market_snapshot "

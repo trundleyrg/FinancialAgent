@@ -373,7 +373,7 @@ def fetch_and_persist(
         reports = db.filter_records("financial_reports", stock_code=stock_code)
         company_name = next((r.company_name for r in reports if r.company_name), "")
     # 先删旧的 (stock_code, year, period)
-    db._duckdb_conn.execute(
+    db.sql.execute(
         """
         DELETE FROM share_structure
         WHERE stock_code = ? AND report_year = ? AND report_period = ?
@@ -388,7 +388,7 @@ def fetch_and_persist(
         "total_shares": data["total_shares"],
         "unrestricted_shares": data.get("unrestricted_shares"),
     }
-    db._duckdb_conn.execute(
+    db.sql.execute(
         """
         INSERT INTO share_structure
             (company_name, stock_code, report_year, report_period,

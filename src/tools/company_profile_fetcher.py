@@ -250,7 +250,7 @@ def save_company_profile(profile: Dict[str, Any]) -> bool:
     data = {k: v for k, v in profile.items() if k != "id"}
     data.setdefault("source", "unknown")
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
         conn.execute("DELETE FROM company_profile WHERE stock_code = ?",
                      [data["stock_code"]])
         conn.execute(
@@ -277,7 +277,7 @@ def save_business_segments(segments: List[Dict[str, Any]]) -> int:
         return 0
     saved = 0
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
         for seg in segments:
             conn.execute(
                 "DELETE FROM company_business_segment "
@@ -314,7 +314,7 @@ def load_company_profile(stock_code: str) -> Optional[Dict[str, Any]]:
     if not stock_code:
         return None
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
         row = conn.execute(
             "SELECT stock_code, company_name, industry, main_business, "
             "business_scope, company_intro, product_types, product_names, source "
@@ -347,7 +347,7 @@ def load_business_segments(
         return []
     code = stock_code.strip().zfill(6)
     try:
-        conn = get_db()._duckdb_conn
+        conn = get_db().sql
         sql = (
             "SELECT stock_code, report_date, segment_type, item_name, revenue, "
             "revenue_ratio, cost, cost_ratio, profit, profit_ratio, "
