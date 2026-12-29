@@ -884,16 +884,16 @@ def compute_target_returns_table(
         "missing_fields": [],
     }
 
-    # 取总股本(share_structure.carry-forward 由 fetch_total_shares_by_year 提供)
+    # 取总股本（share_structure 仅存 FY 年度口径）
     try:
         conn = get_db().sql
         share_row = conn.execute(
             """
             SELECT total_shares FROM share_structure
-            WHERE stock_code = ? AND report_year = ? AND report_period = ?
+            WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
               AND total_shares IS NOT NULL AND total_shares > 0
             """,
-            [stock_code, report_year, period],
+            [stock_code, report_year],
         ).fetchone()
     except Exception:
         share_row = None
@@ -902,17 +902,17 @@ def compute_target_returns_table(
     else:
         result["missing_fields"].append("total_shares")
 
-    # 取当期每股派息(capital_change_events 中 cash_dividend 事件的 cash_per_10 / 10)
+    # 取当期每股派息（capital_change_events 恒按 report_period='FY' 归期）
     try:
         events = conn.execute(
             """
             SELECT cash_per_10_shares FROM capital_change_events
-            WHERE stock_code = ? AND report_year = ? AND report_period = ?
+            WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
               AND event_type = 'cash_dividend'
               AND cash_per_10_shares IS NOT NULL AND cash_per_10_shares > 0
             ORDER BY cash_per_10_shares DESC LIMIT 1
             """,
-            [stock_code, report_year, period],
+            [stock_code, report_year],
         ).fetchone()
     except Exception:
         events = None

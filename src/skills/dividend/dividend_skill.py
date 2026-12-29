@@ -47,16 +47,16 @@ from src.db.db_connector import get_db
 def _fetch_total_shares(
     stock_code: str, year: int, period: str | None,
 ) -> float | None:
-    """从 share_structure 表读 total_shares（股）。"""
+    """从 share_structure 表读 total_shares（股，该表仅存 FY 年度口径）。"""
     if not stock_code:
         return None
     try:
         row = get_db().sql.execute(
             """
             SELECT total_shares FROM share_structure
-            WHERE stock_code = ? AND report_year = ? AND report_period = ?
+            WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
             """,
-            [stock_code, year, period or "FY"],
+            [stock_code, year],
         ).fetchone()
     except Exception:
         return None

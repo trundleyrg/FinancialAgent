@@ -115,3 +115,27 @@ def test_compute_stability_years_ignores_analysis_period():
     for call in conn.execute.call_args_list:
         _sql, params = call[0]
         assert "FY" in params, f"应按 FY 归期查,实际 params={params}"
+
+
+@pytest.mark.parametrize("period", ["H1", "Q3"])
+def test_target_returns_and_latest_shares_use_annual_data(monkeypatch, period):
+    from src.db.db_connector import DatabaseConnector
+    from src.skills.dividend import dividend_skill
+
+    with DatabaseConnector("duckdb", ":memory:") as db:
+        db.create_tables()
+        for module in (dividend_skill, dividend_tools):
+            monkeypatch.setattr(module, "get_db", lambda: db)
+        key = dict(company_name="A", stock_code="000001", report_year=2024, report_period="FY")
+        db.insert_record("share_structure", **key, total_shares=1000)
+        db.insert_record(
+            "capital_change_events", **key, event_type="cash_dividend",
+            event_date="2025-06-01", cash_per_10_shares=5,
+            source="test", dividend_kind="annual",
+        )
+        assert dividend_skill._fetch_total_shares("000001", 2024, period) == 1000
+        targets = dividend_tools.compute_target_returns_table(
+            "000001", 2024, period=period, target_yields=[5],
+        )
+        assert targets["total_shares"] == 1000
+        assert targets["per_share_dividend"] == 0.5
