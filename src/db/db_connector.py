@@ -579,6 +579,7 @@ class DatabaseConnector:
             db_logger.debug(f"表 {table_name} 已存在,执行列级迁移")
             self._migrate_add_timestamp_columns(table_name, model_class)
             self._migrate_add_missing_columns(table_name, model_class)
+            self._create_duckdb_model_indexes(model_class)
             return
 
         # 新建表流程
@@ -613,7 +614,22 @@ class DatabaseConnector:
         """
 
         self._duckdb_conn.execute(create_sql)
+        self._create_duckdb_model_indexes(model_class)
         db_logger.debug(f"表 {table_name} 创建成功")
+
+    def _create_duckdb_model_indexes(self, model_class: Type[Model]) -> None:
+        meta = model_class._meta
+        for fields, unique in meta.indexes:
+            columns = [meta.fields[name].column_name for name in fields]
+            index = f"idx_{meta.table_name}_{'_'.join(columns)}"
+            qualifier = "UNIQUE " if unique else ""
+            try:
+                self._duckdb_conn.execute(
+                    f"CREATE {qualifier}INDEX IF NOT EXISTS {index} "
+                    f"ON {meta.table_name} ({', '.join(columns)})"
+                )
+            except duckdb.ConstraintException:
+                db_logger.warning("表 %s 存在重复记录，无法创建唯一索引 %s", meta.table_name, index)
 
     def _table_columns(self, table_name: str) -> set[str]:
         """读出 DuckDB 表已有的列名集合。表不存在 → 空集。"""

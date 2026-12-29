@@ -61,6 +61,7 @@ class FinancialReport(Model):
     class Meta:
         database = db
         table_name = 'financial_reports'
+        indexes = ((('stock_code', 'report_year', 'report_period'), True),)
 
 class FinancialMetric(Model):
     """
@@ -211,6 +212,7 @@ class ConsolidatedBalanceSheet(Model):
     class Meta:
         database = db
         table_name = 'consolidated_balance_sheet'
+        indexes = ((('stock_code', 'report_year', 'report_period'), True),)
 
 
 class ParentCompanyBalanceSheet(Model):
@@ -333,6 +335,7 @@ class ParentCompanyBalanceSheet(Model):
     class Meta:
         database = db
         table_name = 'parent_company_balance_sheet'
+        indexes = ((('stock_code', 'report_year', 'report_period'), True),)
 
 
 class ConsolidatedIncomeStatement(Model):
@@ -434,6 +437,7 @@ class ConsolidatedIncomeStatement(Model):
     class Meta:
         database = db
         table_name = 'consolidated_income_statement'
+        indexes = ((('stock_code', 'report_year', 'report_period'), True),)
 
 
 class ParentCompanyIncomeStatement(Model):
@@ -520,6 +524,7 @@ class ParentCompanyIncomeStatement(Model):
     class Meta:
         database = db
         table_name = 'parent_company_income_statement'
+        indexes = ((('stock_code', 'report_year', 'report_period'), True),)
 
 
 class ConsolidatedCashFlowStatement(Model):
@@ -608,6 +613,7 @@ class ConsolidatedCashFlowStatement(Model):
     class Meta:
         database = db
         table_name = 'consolidated_cash_flow_statement'
+        indexes = ((('stock_code', 'report_year', 'report_period'), True),)
 
 
 class ParentCompanyCashFlowStatement(Model):
@@ -684,6 +690,7 @@ class ParentCompanyCashFlowStatement(Model):
     class Meta:
         database = db
         table_name = 'parent_company_cash_flow_statement'
+        indexes = ((('stock_code', 'report_year', 'report_period'), True),)
 
 
 class QuarterlyFinancialMetrics(Model):
@@ -732,6 +739,7 @@ class QuarterlyFinancialMetrics(Model):
     class Meta:
         database = db
         table_name = 'quarterly_financial_metrics'
+        indexes = ((('stock_code', 'report_year', 'report_period', 'scope'), True),)
 
 
 class ShareStructure(Model):
@@ -792,6 +800,7 @@ class ShareStructure(Model):
     class Meta:
         database = db
         table_name = 'share_structure'
+        indexes = ((('stock_code', 'report_year', 'report_period'), True),)
 
 
 class CapitalChangeEvent(Model):
@@ -845,6 +854,7 @@ class CapitalChangeEvent(Model):
         indexes = (
             (('stock_code', 'report_year', 'event_type'), False),
             (('stock_code', 'event_date'), False),
+            (('stock_code', 'event_date', 'event_type', 'dividend_kind'), True),
         )
 
 
