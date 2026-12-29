@@ -839,9 +839,12 @@ class CapitalChangeEvent(Model):
     # *参与分配股数*(总股本剔除回购专户后)折算的,与 share_structure 的
     # 年末总股本口径不同,反推会系统性偏大(东阿阿胶 2020-2022 偏大 1.56%)。
     cash_dividend_total = FloatField(null=True, help_text="公告披露的现金分红总额(元)")
-    # 分配性质:annual(年度分配) / interim(半年度分配)。
-    # 同一年内可能既有年度分配又有半年度分配,两者都要入库、累加成分子。
-    dividend_kind = CharField(max_length=16, null=True, help_text="分配性质:annual/interim")
+    # 分配性质:annual(年度分配) / interim(半年度、中期分配)
+    #           / q1 / q2 / q3(一、二、三季度分配,含「前三季度」)。
+    #
+    # 事件标识采用 (stock_code, event_date, event_type, dividend_kind)。
+    # 日期可以区分同类的多笔分配，分配类型可以区分同日的年度和中期分配。
+    dividend_kind = CharField(max_length=16, null=True, help_text="分配性质:annual/interim/q1/q2/q3")
 
     source = CharField(max_length=32, null=False)
     scheme_description = CharField(max_length=512, null=True)

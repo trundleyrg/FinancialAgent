@@ -46,13 +46,12 @@ class CapitalChangeEventRepository(BaseRepository):
             return 0
         written = 0
         for ev in events:
-            key = (ev["stock_code"], ev["event_date"], ev["event_type"])
             filter_kwargs: Dict[str, Any] = {
-                "stock_code": key[0],
-                "event_date": str(key[1]),
-                "event_type": key[2],
+                "stock_code": ev["stock_code"],
+                "event_date": str(_to_date(ev["event_date"])),
+                "event_type": ev["event_type"],
+                "dividend_kind": ev.get("dividend_kind"),
             }
-            filter_kwargs["dividend_kind"] = ev.get("dividend_kind")
             existing = self.connector.filter_records(
                 "capital_change_events",
                 **filter_kwargs,

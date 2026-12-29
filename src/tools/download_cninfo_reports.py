@@ -619,7 +619,7 @@ def _parse_dividend_announcement_title(title: str) -> tuple[int | None, str]:
 
 # 分配期数 → dividend_kind。
 #
-# kind 决定 dedup 键 (stock_code, report_year, event_type, dividend_kind),
+# kind 参与事件标识 (stock_code, event_date, event_type, dividend_kind),
 # 因此**必须能区分同一年度内的不同分配**:
 #   年度            → annual   (一年一次,次年公告)
 #   半年度 / 中期   → interim  (H1 期中分配)
@@ -654,7 +654,7 @@ def _is_distribution_announcement(title: str) -> bool:
 
     这些公告标题里同样带年份与「年度/半年度」字样 → 归年 + 归 kind 之后
     与**真正的**分配公告撞同一把 dedup 键
-    (stock_code, report_year, event_type, dividend_kind),把真数据顶掉。
+    (stock_code, event_date, event_type, dividend_kind)。
 
     实测大华股份 002236:上面最后那条「调整非公开发行价格」的公告把
     2021 年的真实年度分配(2.70 元/10股)顶成了 None。
@@ -937,7 +937,7 @@ def persist_dividend_to_db(
             查不到才退化为 ''。**不要**把 stock_code 塞进 company_name ——
             那是两个不同语义的字段,混用会让按公司名的查询查不到分红事件。
     Returns:
-        新插入的记录数(同 (stock_code, report_year, event_type) 已存在则跳过)
+        新插入的记录数。同一股票、事件日期、类型及分配性质的记录会刷新。
     """
     from src.db.db_connector import get_db
     db = get_db()
@@ -980,6 +980,10 @@ def persist_dividend_to_db(
             continue
         ry = ev['report_year']
         kind = ev.get('dividend_kind') or 'annual'
+        event_date = ev.get('event_date')
+        if not event_date:
+            logger.warning("缺少分红事件日期，跳过 %s %s %s", stock_code, ry, kind)
+            continue
         # 优先用 events 自带的 total_shares,否则从 share_structure 取
         total_shares = ev.get('total_shares') or share_by_year.get(ry)
         scheme = ev.get('announcement_title', '').split(' ')[0]
@@ -987,32 +991,25 @@ def persist_dividend_to_db(
         bonus10 = ev.get('bonus_shares_per_10')
         capitalized10 = ev.get('capitalized_shares_per_10')
 
-        # UPSERT(更新或初始化):已存在则刷新字段,不存在则插入。
-        # dedup 键含 dividend_kind —— 同一年内年度分配与半年度分配是**两笔**
-        # 独立的分红,不能互相覆盖(旧实现只有 (stock_code, report_year,
-        # event_type),后入库的会顶掉先入库的)。
-        #
-        # 用 UPDATE 而非「已存在就 skip」是为了支持**重跑刷新**:
-        # 公告解析规则改进后(比如新增了「现金分红总额」提取),重跑一次
-        # 就该把新字段补进已有行,而不是因为 dedup 命中被跳过。
+        # 和仓库及唯一索引使用相同事件标识，避免覆盖同年不同日期的分配。
         existing = db.sql.execute(
             "SELECT id FROM capital_change_events "
-            "WHERE stock_code=? AND report_year=? AND event_type='cash_dividend' "
-            "AND COALESCE(dividend_kind,'annual')=?",
-            [stock_code, ry, kind],
+            "WHERE stock_code=? AND event_date=? AND event_type='cash_dividend' "
+            "AND dividend_kind=?",
+            [stock_code, event_date, kind],
         ).fetchone()
         if existing:
             row_id = existing[0]
             db.sql.execute(
                 "UPDATE capital_change_events SET "
-                " company_name=?, event_date=?, record_date=?, "
+                " company_name=?, report_year=?, record_date=?, "
                 " cash_per_10_shares=?, total_shares=?, "
                 " bonus_shares_per_10=COALESCE(?, bonus_shares_per_10), "
                 " capitalized_shares_per_10=COALESCE(?, capitalized_shares_per_10), "
                 " cash_dividend_total=COALESCE(?, cash_dividend_total), "
                 " source=?, scheme_description=?, updated_at=CURRENT_TIMESTAMP "
                 "WHERE id=?",
-                [company_name, ev.get('event_date') or '1900-01-01',
+                [company_name, ry,
                  ev.get('record_date'),
                  cps10 or 0.0, total_shares, bonus10, capitalized10,
                  total_amt, source, scheme, row_id],
@@ -1028,7 +1025,7 @@ def persist_dividend_to_db(
             " bonus_shares_per_10, capitalized_shares_per_10, "
             " cash_dividend_total, dividend_kind, source, scheme_description) "
             "VALUES (?, ?, ?, 'FY', 'cash_dividend', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [company_name, stock_code, ry, ev.get('event_date') or '1900-01-01',
+            [company_name, stock_code, ry, event_date,
              ev.get('record_date'),
              cps10 or 0.0, total_shares, bonus10, capitalized10,
              total_amt, kind, source, scheme],

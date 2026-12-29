@@ -420,3 +420,29 @@ def test_persist_derives_company_name_from_db_when_not_given():
         f"未传时应从 DB 反查公司名,实际 params={params}"
     )
     assert "" not in params[:1], "company_name 不应为空串"
+
+
+def test_persist_dividend_distinguishes_date_and_distribution_kind(monkeypatch):
+    from src.db import db_connector
+    from src.tools.download_cninfo_reports import persist_dividend_to_db
+
+    with db_connector.DatabaseConnector("duckdb", ":memory:") as connector:
+        connector.create_tables()
+        monkeypatch.setattr(db_connector, "get_db", lambda: connector)
+        event = {
+            "report_year": 2024, "event_date": "2025-06-01",
+            "cash_per_10_shares": 9, "dividend_kind": "annual",
+        }
+        separate_date = {**event, "event_date": "2025-06-02"}
+        separate_kind = {**event, "dividend_kind": "interim"}
+        assert persist_dividend_to_db(
+            "000001", [event, separate_date, separate_kind], company_name="A",
+        ) == 3
+        assert persist_dividend_to_db(
+            "000001", [{**event, "cash_per_10_shares": 10}], company_name="A",
+        ) == 0
+        rows = connector.execute(
+            "SELECT dividend_kind, cash_per_10_shares FROM capital_change_events "
+            "ORDER BY event_date, dividend_kind",
+        ).fetchall()
+        assert rows == [("annual", 10), ("interim", 9), ("annual", 9)]
