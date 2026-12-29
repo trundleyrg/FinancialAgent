@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.tools.capital_change_fetcher import cash_dividend_per_10_shares
 from src.utils.logger import manager
 
 logger = manager.get_logger("Agent.MarketData", "market_data.log")
@@ -231,7 +232,7 @@ def get_dividend_history(stock_code: str) -> List[Dict[str, Any]]:
                 records.append({
                     "report_date": _s(row.get("公告日期", "")),
                     "dividend_date": _s(row.get("除权除息日", "")),
-                    "cash_per_share": _f(row.get("派息(税前)(元)", 0)),
+                    "cash_per_share": cash_dividend_per_10_shares(row) / 10,
                     "allotment_price": None,
                     "allotment_ratio": None,
                     "payout_ratio": _s(row.get("方案说明", "")),

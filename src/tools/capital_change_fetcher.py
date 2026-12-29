@@ -23,6 +23,7 @@
       错年份会让分红率算错,而且是静默的。
 """
 import re
+from math import isfinite
 from datetime import date
 from typing import Any, Dict, List, Optional
 
@@ -64,6 +65,18 @@ def _report_year_from_cninfo(report_time: Any, fallback_date: Optional[date]) ->
             if part.isdigit() and len(part) == 4:
                 return int(part)
     return fallback_date.year if fallback_date else 0
+
+
+def cash_dividend_per_10_shares(row: Any) -> float:
+    """兼容分红明细接口的两种税前派息列名，统一为每 10 股金额。"""
+    for column in ("派息", "派息(税前)(元)"):
+        try:
+            amount = float(str(row.get(column)).replace(",", ""))
+        except (TypeError, ValueError):
+            continue
+        if isfinite(amount):
+            return amount
+    return 0.0
 
 
 def _infer_event_type(cash: float, bonus: float, capitalized: float) -> str:
@@ -170,7 +183,7 @@ def _merge_cninfo_meta(
                 continue
         else:
             ev["report_year"] = _report_year_from_cninfo(
-                cn_match["报告时间"], ev_date,
+                cn_match.get("报告时间"), ev_date,
             )
             if cn_match.get("实施方案分红说明"):
                 ev["scheme_description"] = str(cn_match["实施方案分红说明"])
@@ -219,7 +232,7 @@ def fetch_capital_change_events(
         ev_date = _to_date(row.get("公告日期"))
         if not ev_date:
             continue
-        cash = float(row.get("派息") or 0)
+        cash = cash_dividend_per_10_shares(row)
         bonus = float(row.get("送股") or 0)
         capitalized = float(row.get("转增") or 0)
         events.append({

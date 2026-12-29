@@ -446,3 +446,20 @@ def test_persist_dividend_distinguishes_date_and_distribution_kind(monkeypatch):
             "ORDER BY event_date, dividend_kind",
         ).fetchall()
         assert rows == [("annual", 10), ("interim", 9), ("annual", 9)]
+
+
+def test_dividend_history_normalizes_payout_units(monkeypatch):
+    import pandas as pd
+    from src.tools import market_data_tool
+
+    frame = pd.DataFrame([
+        {"公告日期": "2025-06-01", "派息": 6.0},
+        {"公告日期": "2024-06-01", "派息(税前)(元)": 9.0},
+    ])
+    monkeypatch.setattr(
+        market_data_tool.ak, "stock_history_dividend_detail",
+        lambda symbol, indicator: frame if indicator == "分红" else pd.DataFrame(),
+    )
+    assert [record["cash_per_share"] for record in market_data_tool.get_dividend_history("000001")] == [
+        0.6, 0.9,
+    ]
