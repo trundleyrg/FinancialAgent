@@ -36,11 +36,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-# 报告期覆盖的月份数(FY=12 / Q3=9 / H1=6 / Q1=3)
-PERIOD_MONTHS: Dict[str, int] = {"FY": 12, "Q3": 9, "H1": 6, "Q1": 3}
-
-# 同一年度内按「覆盖时间最长」排序的期次
-PERIODS_BY_COVERAGE: Tuple[str, ...] = ("FY", "Q3", "H1", "Q1")
+from src.config import PERIOD_FALLBACK_ORDER as PERIODS_BY_COVERAGE, PERIOD_MONTHS
 
 # 定期报告的披露月份(用于说明,见模块 docstring)
 DISCLOSURE_MONTH: Dict[str, int] = {"FY": 4, "Q1": 4, "H1": 8, "Q3": 10}

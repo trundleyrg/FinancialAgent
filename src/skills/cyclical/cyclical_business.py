@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.config import YI
 from src.tools.company_profile_fetcher import (
     load_business_segments,
     load_company_profile,
@@ -266,7 +267,7 @@ def _segment_view(seg: Dict[str, Any]) -> Dict[str, Any]:
     if seg.get("gross_margin") is not None:
         out["毛利率(%)"] = _percentage(seg["gross_margin"])
     if seg.get("revenue") is not None:
-        out["主营收入(亿元)"] = round(seg["revenue"] / 1e8, 2)
+        out["主营收入(亿元)"] = round(seg["revenue"] / YI, 2)
     driver = match_cycle_driver(seg.get("item_name"))
     if driver:
         out["价格驱动变量"] = driver["driver"]

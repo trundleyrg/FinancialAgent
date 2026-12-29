@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.tools.stock_code import normalize_stock_code as _normalize_code
 from src.config import DEFAULT_LOOKBACK_DAYS, MIN_VALUATION_PERCENTILE_SAMPLES
 from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
@@ -63,16 +64,6 @@ _PRECISION: Dict[str, int] = {
 }
 
 SOURCE = "akshare_value_em"
-
-
-def _normalize_code(stock_code: str) -> str:
-    """'sh600285' / 'SZ.000001' / ' 600285 ' → 6 位纯数字代码。"""
-    code = stock_code.strip().upper()
-    for prefix in ("SH.", "SZ.", "BJ.", "SH", "SZ", "BJ"):
-        if code.startswith(prefix):
-            code = code[len(prefix):]
-            break
-    return code.zfill(6)
 
 
 def _pick_column(df: pd.DataFrame, field: str) -> Optional[str]:

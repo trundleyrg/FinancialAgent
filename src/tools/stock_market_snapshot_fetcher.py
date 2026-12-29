@@ -19,6 +19,8 @@ from typing import Any, Dict, Optional
 import akshare as ak
 import pandas as pd
 
+from src.config import YI
+from src.tools.stock_code import normalize_stock_code as _normalize_code
 from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
 from src.db.models import StockMarketSnapshot
@@ -28,14 +30,6 @@ logger = logging.getLogger("Tools.MarketSnapshot")
 # akshare 字段对应：
 # - stock_zh_a_spot_em 的列：代码/名称/最新价/市盈率-动态/市净率/总市值/...
 # - 注意 "市盈率-动态" 是 TTM，PB 是动态 PB，与历史日线对齐
-
-
-def _normalize_code(stock_code: str) -> str:
-    code = stock_code.strip().upper()
-    for prefix in ("SH", "SZ", "BJ", "SH.", "SZ.", "BJ."):
-        if code.startswith(prefix):
-            code = code[len(prefix):]
-    return code.zfill(6)
 
 
 def _fetch_from_spot_em(stock_code: str) -> Optional[Dict[str, Any]]:
@@ -116,14 +110,14 @@ def fetch_snapshot(stock_code: str) -> Optional[Dict[str, Any]]:
 
     # 百度兜底：每个字段单独一次拉取（接口不允许多 indicator 一次拉）。
     # 注意：stock_zh_valuation_baidu 的"总市值"列单位是「亿元」，PE/PB 本身是比率（无量纲）。
-    # 为统一语义，存库前把市值 ×1e8 换算成「元」，与 stock_zh_a_spot_em 的"总市值"列对齐。
+    # 为统一语义，存库前把市值 ×YI 换算成「元」，与 stock_zh_a_spot_em 的"总市值"列对齐。
     snap = {
         "close_price": None, "pe_ratio": None, "pb_ratio": None,
         "total_market_cap": None, "snapshot_date": datetime.date.today(),
     }
     got = False
     for ind, key, scale in [
-        ("总市值", "total_market_cap", 1e8),  # 亿元 → 元
+        ("总市值", "total_market_cap", YI),  # 亿元 → 元
         ("市盈率(TTM)", "pe_ratio", 1.0),
         ("市净率", "pb_ratio", 1.0),
     ]:

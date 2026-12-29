@@ -31,6 +31,8 @@ dividend skill 重构后的核心模块。设计原则:
 from __future__ import annotations
 
 import math
+from src.config import YI
+from src.config import FULL_YEAR_PERIODS, PERIOD_MONTHS
 from src.config import DIVIDEND_DPS_CUT_TOLERANCE
 
 from typing import Any, Dict, Iterable, List, Optional
@@ -41,14 +43,12 @@ from src.skills.dividend.dividend_tools import (
     compute_debt_breakdown,
 )
 
-YI = 1e8  # 元 → 亿元
 
 # 现金分红事件类型(与 tools._sum_dividend_from_events 同口径)
 _CASH_EVENT_TYPES = ("cash_dividend", "combination")
 
 # 报告期 → 该期覆盖的月份数(用于净利年化)。
 # FY=12、H1=6、Q3=9、Q1=3。
-_PERIOD_MONTHS = {"FY": 12, "H1": 6, "Q3": 9, "Q1": 3}
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -133,7 +133,6 @@ def _years(d: Optional[Dict[str, Any]]) -> List[str]:
 # 完整年度的报告期。H1 / Q3 / Q1 都是**累计窗口**,不是全年 ——
 # 拿半年数跟整年数比会算出假暴跌(实测 000423 2026 H1 营收 31.55 亿
 # vs 2025 FY 67.00 亿 → 假的 -52.91% 同比)。
-_FULL_YEAR_PERIODS = ("FY", "")
 
 
 def _period_of(summary_in: Dict[str, Dict[str, Any]], year: str) -> str:
@@ -149,7 +148,7 @@ def _full_years(summary_in: Dict[str, Dict[str, Any]], years: List[str]) -> List
     """
     return [
         y for y in years
-        if _period_of(summary_in, y) in _FULL_YEAR_PERIODS
+        if _period_of(summary_in, y) in FULL_YEAR_PERIODS
     ]
 
 
@@ -162,7 +161,7 @@ def _fmt_year_period(summary_in: Dict[str, Dict[str, Any]], year: str) -> str:
     「2026 年自由现金流为负」—— 实际全年还没结束。
     """
     period = _period_of(summary_in, year)
-    return year if period in _FULL_YEAR_PERIODS else f"{year}({period})"
+    return year if period in FULL_YEAR_PERIODS else f"{year}({period})"
 
 
 def _yoy(
@@ -386,7 +385,7 @@ def _estimate_current_dividend(
         return None
 
     period = _period_of(summary_in, target)
-    months = _PERIOD_MONTHS.get(period, 12)
+    months = PERIOD_MONTHS.get(period, 12)
     annual_factor = (12.0 / months) if months else 1.0
 
     dividend_period = target_np * basis_ratio          # 当期口径(元)
@@ -989,7 +988,7 @@ def compute_sustainability(
     summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
     years = _years(summary_in)
     period_by_year = {y: _period_of(summary_in, y) for y in years}
-    fy_years = [y for y in years if period_by_year[y] in _FULL_YEAR_PERIODS]
+    fy_years = [y for y in years if period_by_year[y] in FULL_YEAR_PERIODS]
     return {
         "window": {
             "years": years,

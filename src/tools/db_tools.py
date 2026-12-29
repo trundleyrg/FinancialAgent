@@ -6,6 +6,8 @@ import datetime
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.config import PERIOD_FALLBACK_ORDER
+
 logger = logging.getLogger("Agent.DB")
 
 
@@ -102,13 +104,10 @@ def _resolve_statement(name: str) -> str:
 # 「报告期口径」一节。实测 600285 2026:三表 Q3 营收 31.40 亿 = KPI 的 YTD 值,
 # 而单季只有 9.92 亿 —— 按「Q3 覆盖 3 个月」排序会让多年序列退到 H1,
 # 白丢 3 个月数据。
-_PERIOD_FALLBACK_ORDER = ("FY", "Q3", "H1", "Q1")
-
-
 def _resolve_available_period(
     year: int, available: set,
 ) -> Optional[str]:
-    """从可用的报告期集合里挑一个(按 _PERIOD_FALLBACK_ORDER 优先级)。
+    """从可用的报告期集合里挑一个(按 PERIOD_FALLBACK_ORDER 优先级)。
 
     Args:
         year: 年份(仅用于日志/调试)。
@@ -117,7 +116,7 @@ def _resolve_available_period(
     Returns:
         选中的报告期;``available`` 为空 → None。
     """
-    for period in _PERIOD_FALLBACK_ORDER:
+    for period in PERIOD_FALLBACK_ORDER:
         if period in available:
             return period
     return None

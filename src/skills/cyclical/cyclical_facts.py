@@ -20,14 +20,13 @@
 """
 from __future__ import annotations
 
+from src.config import YI
+from src.config import FULL_YEAR_PERIODS, PERIOD_MONTHS
 from src.config import DAYS_PER_YEAR, MIN_CYCLE_EARNINGS_YEARS
 
 from typing import Any, Dict, List, Optional
 
-# 报告期 → 覆盖月数(与 dividend._PERIOD_MONTHS 同口径)
-_PERIOD_MONTHS = {"FY": 12, "H1": 6, "Q3": 9, "Q1": 3}
 
-_FULL_YEAR_PERIODS = ("FY", "")
 
 
 def _num(v: Any) -> Optional[float]:
@@ -49,7 +48,7 @@ def _period_of(summary_in: Dict[str, Any], year: str) -> str:
 
 
 def _months(period: str) -> int:
-    return _PERIOD_MONTHS.get(period, 12)
+    return PERIOD_MONTHS.get(period, 12)
 
 
 def _annualize(amount: Optional[float], period: str) -> Optional[float]:
@@ -83,7 +82,7 @@ def compute_cyclical_facts(
     summary_in = {str(k): (v or {}) for k, v in (multi_year_summary or {}).items()}
     years = sorted(summary_in.keys(), key=lambda y: int(y) if y.isdigit() else 0)
     period_by_year = {y: _period_of(summary_in, y) for y in years}
-    full_years = [y for y in years if period_by_year[y] in _FULL_YEAR_PERIODS]
+    full_years = [y for y in years if period_by_year[y] in FULL_YEAR_PERIODS]
 
     def g(y: str, key: str) -> Optional[float]:
         return _num(summary_in[y].get(key))
@@ -138,8 +137,8 @@ def compute_cyclical_facts(
         by_year.append({
             "年份": y,
             "报告期": p,
-            "营业收入(亿元)": _r(rev / 1e8) if rev is not None else None,
-            "归母净利润(亿元)": _r(np_ / 1e8) if np_ is not None else None,
+            "营业收入(亿元)": _r(rev / YI) if rev is not None else None,
+            "归母净利润(亿元)": _r(np_ / YI) if np_ is not None else None,
             "毛利率(%)": _r(gross_margin),
             "净利率(%)": _r(net_margin),
             "存货周转天数": _r(inv_days),

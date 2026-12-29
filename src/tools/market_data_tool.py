@@ -11,21 +11,13 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.tools.stock_code import normalize_stock_code as _normalize_stock_code
 from src.config import DEFAULT_DIVIDEND_STATS_YEARS, DEFAULT_LOOKBACK_DAYS
 from src.tools.net_guard import call_network
 from src.tools.capital_change_fetcher import cash_dividend_per_10_shares
 from src.utils.logger import manager
 
 logger = manager.get_logger("Agent.MarketData", "market_data.log")
-
-
-def _normalize_stock_code(stock_code: str) -> str:
-    """标准化股票代码（去除市场前缀，保留 6 位数字）"""
-    code = stock_code.strip().upper()
-    for prefix in ("SH", "SZ", "BJ", "SH.", "SZ.", "BJ."):
-        if code.startswith(prefix):
-            code = code[len(prefix) :]
-    return code.zfill(6)
 
 
 def _ensure_market_prefix(stock_code: str) -> str:

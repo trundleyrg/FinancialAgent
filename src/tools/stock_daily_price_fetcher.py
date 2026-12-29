@@ -23,18 +23,11 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.tools.stock_code import normalize_stock_code as _normalize_code
 from src.tools.net_guard import call_network
 from src.db.db_connector import get_db
 
 logger = logging.getLogger("Tools.DailyPriceFetcher")
-
-
-def _normalize_code(stock_code: str) -> str:
-    code = stock_code.strip().upper()
-    for prefix in ("SH", "SZ", "BJ", "SH.", "SZ.", "BJ."):
-        if code.startswith(prefix):
-            code = code[len(prefix):]
-    return code.zfill(6)
 
 
 def _fetch_daily_prices_from_akshare(

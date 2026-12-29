@@ -16,6 +16,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from src.config import YI
+
 # 事实指标表列序
 CYCLE_COLS: List[str] = [
     "年份", "报告期", "营业收入(亿元)", "归母净利润(亿元)", "毛利率(%)",
@@ -273,7 +275,7 @@ def build_cyclical_report(
         f"| 市净率 PB(倍) | {_fmt(valuation.get('pb_ratio'))} |",
         f"| 当前股价(元) | {_fmt(valuation.get('current_price'))} |",
         f"| 总市值(亿元) | "
-        f"{_fmt(round(valuation['market_cap'] / 1e8, 2) if valuation.get('market_cap') else None)} |",
+        f"{_fmt(round(valuation['market_cap'] / YI, 2) if valuation.get('market_cap') else None)} |",
         "",
         "> 周期股估值以 **PB** 与 **CAPE**(周期调整市盈率)为主;"
         "盈利处于周期高位时 PE 反而低,单看 PE 会误判。",

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from src.config import YI
 from src.config import (
     DEFAULT_DIVIDEND_STATS_YEARS,
     DEFAULT_QUARTERLY_REVENUE_YEARS,
@@ -440,7 +441,7 @@ def _build_dividend_extra_columns(
                 )
                 total_yuan = float(cash_div) if cash_div else 0.0
         amounts.append(
-            None if total_yuan is None else round(total_yuan / 1e8, 2)
+            None if total_yuan is None else round(total_yuan / YI, 2)
         )
 
         # 拆股情况:按年累计送股 + 转增
@@ -516,8 +517,8 @@ def render_debt_structure_chart(
         if total <= 0:
             continue
         plot_years.append(y)
-        interest_vals.append(i / 1e8)  # 元 → 亿
-        non_interest_vals.append(ni / 1e8)
+        interest_vals.append(i / YI)  # 元 → 亿
+        non_interest_vals.append(ni / YI)
 
     fig, ax = plt.subplots(figsize=(max(8, len(plot_years) * 1.2), 5))
     x_pos = list(range(len(plot_years)))
@@ -878,7 +879,7 @@ def compute_target_returns_table(
         }
         其中:
           implied_price   = per_share × 100 / dividend_yield
-          implied_market_cap_yi = total_shares × implied_price / 1e8 (转亿元)
+          implied_market_cap_yi = total_shares × implied_price / YI (转亿元)
     """
     if target_yields is None:
         target_yields = [3.0, 5.0]
@@ -980,7 +981,7 @@ def compute_target_returns_table(
             if y <= 0:
                 continue
             implied_price = per_share * 100.0 / y
-            implied_cap = total * implied_price / 1e8  # 元 → 亿元
+            implied_cap = total * implied_price / YI  # 元 → 亿元
             result["rows"].append({
                 "dividend_yield_pct": round(y, 2),
                 "implied_price": round(implied_price, 2),
@@ -1070,7 +1071,7 @@ def query_quarterly_revenue_series(
             continue
         if revenue is None:
             continue
-        series.setdefault(str(report_period), {})[str(y)] = float(revenue) / 1e8
+        series.setdefault(str(report_period), {})[str(y)] = float(revenue) / YI
 
     # 只保留已知报告期(Q1/H1/Q3),未知 period 丢弃
     return {
@@ -1281,11 +1282,11 @@ def render_dividend_trend_chart(
 
         series[str(year)] = {
             "营业收入(亿元)": (
-                m["operating_revenue"] / 1e8
+                m["operating_revenue"] / YI
                 if m.get("operating_revenue") is not None else None  # type: ignore[dict-item]
             ),
             "归母净利润(亿元)": (
-                net_profit / 1e8 if net_profit is not None else None  # type: ignore[dict-item]
+                net_profit / YI if net_profit is not None else None  # type: ignore[dict-item]
             ),
             "分红率(%)": payout_ratio,
         }

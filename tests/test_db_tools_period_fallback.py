@@ -116,9 +116,10 @@ def test_resolve_available_period_prefers_latest_quarter():
     实测 600285 2026:三表 Q3 营收 31.40 亿 = KPI 的 YTD,单季只有 9.92 亿。
     按「Q3 只有 3 个月」排序会让多年序列退到 H1,白丢 3 个月数据。
     """
-    from src.tools.db_tools import _PERIOD_FALLBACK_ORDER, _resolve_available_period
+    from src.config import PERIOD_FALLBACK_ORDER
+    from src.tools.db_tools import _resolve_available_period
 
-    assert _PERIOD_FALLBACK_ORDER == ("FY", "Q3", "H1", "Q1")
+    assert PERIOD_FALLBACK_ORDER == ("FY", "Q3", "H1", "Q1")
     # 有 H1 和 Q3 → Q3(9 个月 > 6 个月)
     assert _resolve_available_period(2026, {"H1", "Q3"}) == "Q3"
     # 有 H1 和 Q1 → H1

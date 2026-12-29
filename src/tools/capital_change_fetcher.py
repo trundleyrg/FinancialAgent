@@ -30,19 +30,12 @@ from typing import Any, Dict, List, Optional
 import akshare as ak
 import pandas as pd
 
+from src.tools.stock_code import normalize_stock_code as _normalize_stock_code
 from src.config import CAPITAL_EVENT_MATCH_MAX_DAYS
 from src.tools.net_guard import call_network
 from src.utils.logger import manager
 
 logger = manager.get_logger("Agent.CapitalChangeFetcher", "market_data.log")
-
-
-def _normalize_stock_code(stock_code: str) -> str:
-    code = stock_code.strip().upper()
-    for prefix in ("SH", "SZ", "BJ", "SH.", "SZ.", "BJ."):
-        if code.startswith(prefix):
-            code = code[len(prefix):]
-    return code.zfill(6)
 
 
 def _to_date(v: Any) -> Optional[date]:

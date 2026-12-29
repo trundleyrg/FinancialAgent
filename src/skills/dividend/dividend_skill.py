@@ -12,6 +12,7 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
+from src.config import YI
 from src.config import (
     DEFAULT_DIVIDEND_STATS_YEARS,
     DEFAULT_LLM_RETRY_DELAY,
@@ -393,7 +394,7 @@ def run(
                     debt_by_year.get(latest_year) or {}
                 )
                 latest_interest_ratio = i_pct
-                latest_interest_debt = round(i / 1e8, 2)  # 亿元
+                latest_interest_debt = round(i / YI, 2)  # 亿元
                 logger.info(
                     "最新负债结构 (%s): 有息=%.2f 亿, 占比=%.2f%%",
                     latest_year, latest_interest_debt, latest_interest_ratio,
@@ -734,9 +735,9 @@ def run(
                     i, ni, total, i_pct, _ = compute_debt_breakdown(debt_by_year[y])
                     rows.append({
                         "年份": y,
-                        "有息负债(亿元)": round(i / 1e8, 2),
-                        "无息负债(亿元)": round(ni / 1e8, 2),
-                        "总负债(亿元)": round(total / 1e8, 2) if total > 0 else 0.0,
+                        "有息负债(亿元)": round(i / YI, 2),
+                        "无息负债(亿元)": round(ni / YI, 2),
+                        "总负债(亿元)": round(total / YI, 2) if total > 0 else 0.0,
                         "有息占比(%)": i_pct,
                     })
                 debt_df = _pd.DataFrame(rows).set_index("年份")
