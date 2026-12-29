@@ -197,3 +197,26 @@ def compute_cyclical_facts(
         },
         "cycle_metrics": {"summary": summary, "by_year": by_year},
     }
+
+
+
+def compute_cycle_valuation(
+    market_cap: Any, summary: Dict[str, Any], replacement_asset_cost: Any = None,
+) -> Dict[str, Any]:
+    """计算名义周期市盈率和基于独立重置成本的市值比。"""
+    cap = _num(market_cap)
+    earnings = [
+        profit
+        for year, row in summary.items()
+        if _period_of(summary, year) == "FY"
+        and (profit := _num(row.get("net_profit"))) is not None
+    ]
+    average = sum(earnings) / len(earnings) if earnings else None
+    replacement = _num(replacement_asset_cost)
+    return {
+        "nominal_cycle_pe": round(cap / average, 2)
+        if cap and cap > 0 and len(earnings) >= 3 and average and average > 0 else None,
+        "annual_earnings_count": len(earnings),
+        "market_cap_to_replacement_cost": round(cap / replacement, 2)
+        if cap and cap > 0 and replacement and replacement > 0 else None,
+    }

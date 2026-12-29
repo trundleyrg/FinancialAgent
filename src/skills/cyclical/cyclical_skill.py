@@ -11,7 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from src.graph.state import FinancialState
 from src.skills.cyclical.cyclical_business import build_business_context
-from src.skills.cyclical.cyclical_facts import compute_cyclical_facts
+from src.skills.cyclical.cyclical_facts import compute_cyclical_facts, compute_cycle_valuation
 from src.skills.cyclical.cyclical_report import build_cyclical_report
 from src.skills.cyclical.cyclical_tools import filter_financial_data
 from src.tools.calculation_tools import (
@@ -44,7 +44,7 @@ _USER_PROMPT = (
 DESCRIPTION = read_skill_description(SKILL_DIR / "SKILL.md")
 
 # 多年周期指标的窗口长度(与 dividend 的 DEFAULT_TREND_YEARS 一致)
-DEFAULT_TREND_YEARS = 5
+DEFAULT_TREND_YEARS = 7
 
 # LLM 输出里必须丢掉的评分 / 评级字段 —— 与 dividend skill 口径一致:
 # 本项目不做个股分数评价,评级由 summary skill 统一给。
@@ -150,7 +150,7 @@ def run(
     Args:
         state: FinancialState（必传）。
         llm: 已构造好的 LangChain LLM 实例。
-        trend_years: 多年周期指标的窗口长度(默认 5,与 dividend 一致)。
+        trend_years: 多年周期指标的窗口长度(默认 7,与 dividend 一致)。
     """
     company_name = state.get("company_name")
     stock_code = state.get("stock_code")
@@ -205,7 +205,7 @@ def run(
         business_context: Dict[str, Any] = {"available": False, "notes": []}
         if stock_code:
             try:
-                business_context = build_business_context(stock_code)
+                business_context = build_business_context(stock_code, with_history=True)
                 if business_context.get("available"):
                     logger.info(
                         "公司业务信息: 行业=%s, 主要产品=%s",
@@ -234,6 +234,7 @@ def run(
         # 4b. 多年周期事实指标 —— 周期分析看的是**轨迹**(毛利率位置、库存
         #     周期、CAPEX 扩张),单期指标说明不了周期位置。
         facts: Dict[str, Any] = {}
+        valuation.update(compute_cycle_valuation(valuation.get("market_cap"), {}))
         if stock_code and report_year:
             try:
                 multi_raw = get_multi_year_financial_data(
@@ -243,9 +244,11 @@ def run(
                     period=report_period or "FY",
                     stock_code=stock_code,
                 )
-                facts = compute_cyclical_facts(
-                    build_multi_year_summary(multi_raw)
-                )
+                summary = build_multi_year_summary(multi_raw)
+                facts = compute_cyclical_facts(summary)
+                valuation.update(compute_cycle_valuation(
+                    valuation.get("market_cap"), summary, market_data.get("replacement_asset_cost"),
+                ))
             except Exception as exc:
                 logger.warning("多年周期指标计算失败: %s", exc)
 
