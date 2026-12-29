@@ -4,24 +4,16 @@
 检查 data/000423 目录中的 PDF 文件数据与 DuckDB 中保存的数据是否一致
 并生成 Excel 报告
 """
-import os
-import sys
-import warnings
-warnings.filterwarnings('ignore')
-
-# 设置 UTF-8 编码
-if sys.platform == 'win32':
-    import io
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
-
-import pandas as pd
+import re
 from pathlib import Path
 
-# 添加项目路径 - src/tools/ 目录下需要上三层才能到项目根目录
-project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, project_root)
-os.chdir(project_root)
+import pandas as pd
+
+if __name__ == "__main__" and not __package__:
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from src.tools.chapter_extractor import PDFChapterExtractor
 
 # 数值差异容忍度：超过该百分比记为不一致
@@ -67,14 +59,13 @@ _FIELD_DISPLAY_NAMES = {
 def get_db_data(read_only=True):
     """获取 DuckDB 中的财务数据。
 
-    走 StatementRepository 拿到纯 dict，再转 pandas DataFrame。
+    将数据库记录投影为 pandas DataFrame。
     占位行（stock_code 空 / NULL）由调用方按需过滤；这里返回全部行。
     """
-    from src.db import StatementRepository
+    from src.db.repository.base import _ModelToDict
     from src.db.db_connector import get_db
 
     db = get_db()
-    stmt_repo = StatementRepository(db)
 
     # 这里走的是"所有公司"的扫描而非单公司 ReportKey，因此直接 filter_records
     balance_rows = db.filter_records("consolidated_balance_sheet")
@@ -90,10 +81,11 @@ def get_db_data(read_only=True):
                "net_cash_from_financing"]
 
     def _project(rows, cols):
-        base = [{k: r.get(k) for k in
-                 ["stock_code", "report_year", "report_period"] + cols}
-                for r in rows]
-        return pd.DataFrame(base)
+        fields = ["stock_code", "report_year", "report_period", *cols]
+        records = [_ModelToDict.convert(row) for row in rows]
+        return pd.DataFrame.from_records(
+            (record for record in records if record is not None), columns=fields,
+        )
 
     balance_sheet = _project(balance_rows, bs_cols).sort_values("report_year")
     income_stmt = _project(income_rows, is_cols).sort_values("report_year")
@@ -113,15 +105,22 @@ def _cell_to_float(cell) -> "float | None":
     return None
 
 
-def parse_pdf_for_year(pdf_path, year):
+def parse_pdf_for_year(pdf_path, year=None, *, stock_code=None, report_period=None):
     """解析单个 PDF 文件，提取关键财务指标"""
     extractor = None
     try:
         extractor = PDFChapterExtractor(pdf_path)
+        if not (stock_code and year and report_period):
+            _, _, detected_code, detected_year, detected_period = extractor.get_company_info()
+            stock_code = stock_code or detected_code
+            year = year or detected_year
+            report_period = report_period or detected_period
         tables = extractor.extract_main_tables()
 
         result = {
             'year': year,
+            'stock_code': stock_code,
+            'report_period': report_period,
             'has_data': False,
             'tables_found': list(tables.keys()),
             'monetary_funds': None,
@@ -163,6 +162,8 @@ def parse_pdf_for_year(pdf_path, year):
         print(f"Error parsing {pdf_path}: {e}")
         return {
             'year': year,
+            'stock_code': stock_code,
+            'report_period': report_period,
             'has_data': False,
             'error': str(e)
         }
@@ -181,11 +182,9 @@ def _compare_statement(pdf_result, db_record, table_name, db_frame, year,
         db_val = db_record.get(db_field)
 
         if pdf_val is not None and db_val is not None and not pd.isna(db_val):
-            diff_pct = (
-                abs(pdf_val - db_val) / abs(db_val) * 100
-                if db_val != 0 else 0
-            )
-            if diff_pct > _DIFF_PCT_THRESHOLD:
+            diff_pct = abs(pdf_val - db_val) / abs(db_val) * 100 if db_val else None
+            differs = pdf_val != 0 if diff_pct is None else diff_pct > _DIFF_PCT_THRESHOLD
+            if differs:
                 inconsistencies.append({
                     'filename': filename,
                     'year': year,
@@ -194,7 +193,7 @@ def _compare_statement(pdf_result, db_record, table_name, db_frame, year,
                     'pdf_value': pdf_val,
                     'db_value': db_val,
                     'difference': pdf_val - db_val,
-                    'diff_percent': f"{diff_pct:.2f}%",
+                    'diff_percent': f"{diff_pct:.2f}%" if diff_pct is not None else '不适用（DB 值为 0）',
                     'status': '数值不一致'
                 })
         elif pdf_val is None and (db_val is None or pd.isna(db_val)):
@@ -211,6 +210,17 @@ def _compare_statement(pdf_result, db_record, table_name, db_frame, year,
                 'diff_percent': None,
                 'status': '一方为空'
             })
+
+
+_REPORT_FILENAME = re.compile(r"(?:^|_)(?P<stock>\d{6})_(?P<year>\d{4})(?P<period>FY|Q1|H1|Q3)?$", re.I)
+
+
+def _match_report(frame, report):
+    return frame.loc[
+        frame["stock_code"].eq(report.get("stock_code"))
+        & frame["report_year"].eq(report.get("year"))
+        & frame["report_period"].eq(report.get("report_period"))
+    ]
 
 
 def compare_and_generate_report(pdf_dir, output_path):
@@ -233,11 +243,16 @@ def compare_and_generate_report(pdf_dir, output_path):
     # 解析每个 PDF
     pdf_results = []
     for pdf_file in pdf_files:
-        # 从文件名提取年份: 东阿阿胶_000423_2016.pdf
         filename = pdf_file.stem
-        year = int(filename.split('_')[-1])
-        print(f"解析: {filename} (年份: {year})")
-        result = parse_pdf_for_year(str(pdf_file), year)
+        match = _REPORT_FILENAME.search(filename)
+        print(f"解析: {filename}")
+        if match:
+            result = parse_pdf_for_year(
+                str(pdf_file), int(match["year"]),
+                stock_code=match["stock"], report_period=(match["period"] or "FY").upper(),
+            )
+        else:
+            result = parse_pdf_for_year(str(pdf_file))
         result['filename'] = filename
         result['pdf_path'] = str(pdf_file)
         pdf_results.append(result)
@@ -257,7 +272,7 @@ def compare_and_generate_report(pdf_dir, output_path):
         filename = pdf_result['filename']
 
         for table_name, df in statement_frames.items():
-            match = df[df['report_year'] == year]
+            match = _match_report(df, pdf_result)
             if len(match) == 0:
                 continue
             _compare_statement(
@@ -286,20 +301,22 @@ def compare_and_generate_report(pdf_dir, output_path):
         summary_data = []
         for pdf_result in pdf_results:
             year = pdf_result['year']
-            bs_match = balance_sheet_df[balance_sheet_df['report_year'] == year]
-            inc_match = income_df[income_df['report_year'] == year]
+            bs_match = _match_report(balance_sheet_df, pdf_result)
+            inc_match = _match_report(income_df, pdf_result)
 
             summary_data.append({
+                '股票代码': pdf_result.get('stock_code'),
                 '年份': year,
+                '报告期': pdf_result.get('report_period'),
                 'PDF文件': pdf_result['filename'],
                 'PDF总资产': pdf_result.get('total_assets'),
-                'DB总资产': bs_match.iloc[0]['total_assets'] if len(bs_match) > 0 else None,
+                'DB总资产': bs_match.iloc[0].get('total_assets') if len(bs_match) > 0 else None,
                 'PDF总负债': pdf_result.get('total_liabilities'),
-                'DB总负债': bs_match.iloc[0]['total_liabilities'] if len(bs_match) > 0 else None,
+                'DB总负债': bs_match.iloc[0].get('total_liabilities') if len(bs_match) > 0 else None,
                 'PDF营业收入': pdf_result.get('operating_revenue'),
-                'DB营业收入': inc_match.iloc[0]['operating_revenue'] if len(inc_match) > 0 else None,
+                'DB营业收入': inc_match.iloc[0].get('operating_revenue') if len(inc_match) > 0 else None,
                 'PDF净利润': pdf_result.get('net_profit'),
-                'DB净利润': inc_match.iloc[0]['net_profit'] if len(inc_match) > 0 else None,
+                'DB净利润': inc_match.iloc[0].get('net_profit') if len(inc_match) > 0 else None,
             })
 
         df_summary = pd.DataFrame(summary_data)
