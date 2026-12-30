@@ -458,6 +458,7 @@ def get_stock_market_data(stock_code: str) -> Dict[str, Any]:
     }
 
     # 1) DB 快照（最近一次）
+    snapshot_row: Optional[Dict[str, Any]] = None
     try:
         from src.tools.stock_market_snapshot_fetcher import load_latest_snapshot
         snap = load_latest_snapshot(code)
@@ -475,6 +476,7 @@ def get_stock_market_data(stock_code: str) -> Dict[str, Any]:
                 "source": f"db:{snap.get('source')}",
             })
             fallback["pe_pb_history"] = history
+            snapshot_row = history[-1]
             # 同时把快照源写入 basic_info（下游 skill 会读 market_cap 等）
             if snap.get("total_market_cap") is not None:
                 fallback["basic_info"]["total_mv"] = snap["total_market_cap"]
@@ -496,14 +498,25 @@ def get_stock_market_data(stock_code: str) -> Dict[str, Any]:
                 for r in fallback["pe_pb_history"]
             ):
                 from datetime import date as _date
-                fallback["pe_pb_history"].append({
+                row = {
                     "date": _date.today().isoformat(),
                     "close": db_close,
                     "pb": None,
                     "pe": None,
                     "market_cap": None,
                     "source": "db:stock_daily_price",
-                })
+                }
+                if snapshot_row is not None:
+                    # 快照的 close 可能是 NULL(部分数据源只给估值不给收盘价),
+                    # 这时用日线补 close —— 但快照里的 PE / PB / 总市值**仍然有效**,
+                    # 要继承到这一行。否则这行会把估值字段盖成 None,
+                    # 下游"取最近一行"时市盈率 / 市净率就显示 N/A
+                    # (实测军信股份 301109:快照有 pe=16.4 / pb=1.64 但无 close)。
+                    row["pb"] = snapshot_row.get("pb")
+                    row["pe"] = snapshot_row.get("pe")
+                    row["market_cap"] = snapshot_row.get("market_cap")
+                    row["date"] = snapshot_row.get("date") or row["date"]
+                fallback["pe_pb_history"].append(row)
                 fallback["basic_info"]["_daily_price_source"] = "stock_daily_price"
     except Exception as exc:
         logger.debug("加载 DB 日线 close_price 失败 %s: %s", code, exc)
