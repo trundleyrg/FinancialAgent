@@ -100,7 +100,9 @@ def test_pipeline_runs_all_four_steps(isolated_workspace):
         f"STDOUT tail:\n{res['stdout'][-1500:]}\n"
         f"STDERR tail:\n{res['stderr'][-1500:]}"
     )
-    out = res["stdout"]
+    # 日志走 stderr(LoggerManager 的 console handler 是 StreamHandler → stderr),
+    # skill 内部的 print 走 stdout —— 两个流合起来看。
+    out = res["stdout"] + res["stderr"]
     assert "Step 1 / Download annual reports" in out
     assert "Step 2+3 / Parse PDF" in out
     assert "Step 4 / Dividend analysis" in out
