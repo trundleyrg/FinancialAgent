@@ -47,6 +47,17 @@ from src.skills.dividend.dividend_tools import (
 # 现金分红事件类型(与 tools._sum_dividend_from_events 同口径)
 _CASH_EVENT_TYPES = ("cash_dividend", "combination")
 
+# 非年度分配(期中分配)的 kind 集合。
+#
+# kind 由公告标题的期数标签决定(cninfo 的 dividend_kind 列):
+#   annual        年度分配
+#   interim       半年度 / 中期分配
+#   q1/q2/q3      一季度 / 第二季度 / 三季度(含前三季度)分配
+#
+# 「中期分配年份」要涵盖**所有**非年度分配 —— 前三季度分红同样是期中
+# 分配(实测大华股份 002236 2023/2025 年的分红就是「前三季度 + 年度」两笔)。
+_INTERIM_KINDS = ("interim", "q1", "q2", "q3")
+
 # 报告期 → 该期覆盖的月份数(用于净利年化)。
 # FY=12、H1=6、Q3=9、Q1=3。
 
@@ -332,6 +343,11 @@ def _estimate_current_dividend(
 ) -> Optional[Dict[str, Any]]:
     """预估**当年**的分红与股息率(年度分配尚未公告时)。
 
+    Args:
+        dps: 每股分红序列(元/股)。传入的是**除权调整后**的序列 ——
+            基准年的每股分红要跟**当前股价**比,必须折算到当前股本口径,
+            否则送转过的股票会算出偏高的股息率。
+
     背景:分红公告是次年公布的 —— 「2025 年年度权益分派实施公告」发布于
     2026 年年中,分的是 2025 年的利润。所以分析 2026 年时,2026 的**年度
     分配还没公告**,手上只有中期分配(分 2026 上半年的利润)。此时:
@@ -490,6 +506,7 @@ def compute_dividend_sustainability(
     dividend_source: Dict[str, Optional[str]] = {}
     dps: Dict[str, Optional[float]] = {}             # 元/股
     split: Dict[str, str] = {}
+    split_factor: Dict[str, float] = {}              # 送转系数(1 + 送转/10)
     interim_years: List[str] = []
     announce_years: Dict[str, Optional[str]] = {}    # 该年度分红的公告年
 
@@ -546,8 +563,10 @@ def compute_dividend_sustainability(
         bonus = sum(_num(e.get("bonus_shares_per_10")) or 0.0 for e in evs)
         capitalized = sum(_num(e.get("capitalized_shares_per_10")) or 0.0 for e in evs)
         split[y] = _split_label(bonus, capitalized)
+        # 送转系数:1 份老股变成 (1 + 送股/10 + 转增/10) 份新股
+        split_factor[y] = 1.0 + (bonus + capitalized) / 10.0
 
-        if any(e.get("dividend_kind") == "interim" for e in evs):
+        if any(e.get("dividend_kind") in _INTERIM_KINDS for e in evs):
             interim_years.append(y)
 
         # 该年度分红的**公告年份** —— 年度分配通常在次年公告实施
@@ -575,9 +594,29 @@ def compute_dividend_sustainability(
             break
         # 非完整年度且无分红 → 跳过,继续往前数
 
+    # ── 每股分红的「除权调整」序列 ────────────────────────────────────────────
+    #
+    # 送股/转增会改变「每 10 股派 X 元」的**单位**:转增后 1 份老股变成
+    # (1 + 送转/10) 份新股,老口径的每股分红要除以这个系数才是新口径。
+    #
+    # 不调整就会得出假结论 —— 实测军信股份 301109:2024 年 10转4,
+    # 2024 年每 10 股派 9.00 元(基数 563,643,459 股),2025 年每 10 股派
+    # 6.53 元(基数 770,211,531 股)。两个数不是同一个单位,直接比会得出
+    # 「每股分红下调 27.4%」;除权调整后(9.00 / 1.4 = 6.4286 元/10股)
+    # 实际是 **+1.6%**。
+    #
+    # 全部年份都折算到**窗口最后一年**的股本口径(倒序累乘系数)。
+    dps_adjusted: Dict[str, Optional[float]] = {}
+    cum_factor = 1.0
+    for y in reversed(years):
+        cum_factor *= split_factor.get(y) or 1.0
+        v = dps.get(y)
+        dps_adjusted[y] = None if v is None else round(v / cum_factor, 6)
+
     # 每股分红下调年份:DPS 比相邻上年低超过 0.01 元/股(过滤解析噪音)。
     # 只在完整年度之间比 —— 2026 只有中期分配时拿它跟 2025 全年比,
     # 会得出「分红下调」的假结论。
+    # 用**除权调整后**的序列比 —— 见上面的说明。
     dps_cut_years: List[str] = []
     for i, y in enumerate(years):
         if i == 0:
@@ -585,7 +624,7 @@ def compute_dividend_sustainability(
         prev_year = years[i - 1]
         if y not in fy_set or prev_year not in fy_set:
             continue
-        cur, prev = dps[y], dps[prev_year]
+        cur, prev = dps_adjusted[y], dps_adjusted[prev_year]
         if cur is not None and prev is not None and cur < prev - DIVIDEND_DPS_CUT_TOLERANCE:
             dps_cut_years.append(_fmt_year_period(summary_in, y))
 
@@ -680,6 +719,7 @@ def compute_dividend_sustainability(
             "报告期": _period_of(summary_in, y),
             "公告年": announce_years.get(y),
             "每股分红(元)": _r(dps[y], 4),
+            "每股分红(除权调整,元)": _r(dps_adjusted[y], 4),
             "分红总额(亿元)": _r(_yi(dividend_total[y])),
             "分红率(%)": _r(payout[y]),
             "经营现金流覆盖(倍)": _r(ocf_cov[y]),
@@ -696,7 +736,7 @@ def compute_dividend_sustainability(
         "dividend_years": len([y for y in years if has_dividend[y]]),
         "gap_years": gap_years,
         "consecutive_years_in_window": consecutive,
-        "dps_cagr_pct": _r(_cagr(dps, years, fy_set)),
+        "dps_cagr_pct": _r(_cagr(dps_adjusted, years, fy_set)),
         "dps_cut_years": dps_cut_years,
         "dividend_total_cagr_pct": _r(_cagr(dividend_total, years, fy_set)),
         "dividend_source_by_year": dividend_source,
@@ -730,7 +770,7 @@ def compute_dividend_sustainability(
     # ── 当年分红预估(年度分配尚未公告时) ────────────────────────────────────
     estimate = _estimate_current_dividend(
         years, summary_in, events, payout, net_profit, shares,
-        current_price, fy_set, dps=dps,
+        current_price, fy_set, dps=dps_adjusted,
     )
 
     return {"summary": summary, "by_year": by_year, "estimate": estimate}

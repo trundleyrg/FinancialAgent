@@ -114,9 +114,46 @@ def test_dividend_continuity_all_years():
     assert s["gap_years"] == []
     assert s["consecutive_years_in_window"] == 5
     assert s["interim_dividend_years"] == ["2023"]
-    # DPS: 0.3 → 2.4,CAGR = 8^(1/4) - 1 ≈ 68.18%
+    # DPS(除权调整后): 0.3/1.3 → 24.0/1.3(2024 年 10送2转1 在窗口最后一年,
+    # 所有年份被同一个系数缩放 → 首尾比值不变,CAGR 仍是 8^(1/4)-1)
     assert s["dps_cagr_pct"] == pytest.approx(68.18, abs=0.01)
     assert s["dps_cut_years"] == []
+
+
+def test_dps_adjusted_for_capitalization():
+    """送转会改变「每10股派X元」的单位 —— 每股分红必须**除权调整**后再比。
+
+    实测军信股份 301109:2024 年 10转4,当年每 10 股派 9.00 元(基数
+    563,643,459 股),2025 年每 10 股派 6.53 元(基数 770,211,531 股)。
+    两个数**不是同一个单位**,直接比会得出「每股分红下调 27%」的假结论;
+    除权调整后(9.00/1.4 = 6.4286)其实是 **+1.6%**。
+    """
+    events = {
+        "2022": [{"event_type": "cash_dividend", "cash_per_10_shares": 9.0,
+                  "dividend_kind": "annual"}],
+        "2023": [{"event_type": "cash_dividend", "cash_per_10_shares": 9.0,
+                  "dividend_kind": "annual"}],
+        "2024": [{"event_type": "combination", "cash_per_10_shares": 9.0,
+                  "capitalized_shares_per_10": 4.0, "dividend_kind": "annual"}],
+        "2025": [{"event_type": "cash_dividend", "cash_per_10_shares": 6.53,
+                  "dividend_kind": "annual"}],
+    }
+    summary = {y: dict(_summary()["2024"]) for y in ("2022", "2023", "2024", "2025")}
+    summary["2025"] = dict(summary["2024"])
+    res = compute_dividend_sustainability(
+        summary, events, {y: SHARES for y in summary}, _debt(),
+    )
+    s = res["summary"]
+    # 不调整的话 2025 会被误判成「每股分红下调」
+    assert s["dps_cut_years"] == []
+    rows = {r["年份"]: r for r in res["by_year"]}
+    # 2022-2024 折算到 2025 的股本口径:9.00 / 1.4 = 6.4286 元/10股
+    assert rows["2024"]["每股分红(除权调整,元)"] == pytest.approx(0.6429, abs=0.0001)
+    assert rows["2023"]["每股分红(除权调整,元)"] == pytest.approx(0.6429, abs=0.0001)
+    assert rows["2025"]["每股分红(除权调整,元)"] == pytest.approx(0.653, abs=0.0001)
+    # 原始公告值仍在表里(读者要能看到公告写的是多少)
+    assert rows["2024"]["每股分红(元)"] == pytest.approx(0.9, abs=0.0001)
+    assert rows["2024"]["拆股情况"] == "10转4"
 
 
 def test_dividend_gap_breaks_consecutive_years():
@@ -941,7 +978,8 @@ def test_by_year_columns_are_stable():
     facts = compute_sustainability(_summary(), _events(), _shares(), _debt())
     div_cols = list(facts["dividend_sustainability"]["by_year"][0].keys())
     assert div_cols == [
-        "年份", "报告期", "公告年", "每股分红(元)", "分红总额(亿元)", "分红率(%)",
+        "年份", "报告期", "公告年", "每股分红(元)", "每股分红(除权调整,元)",
+        "分红总额(亿元)", "分红率(%)",
         "经营现金流覆盖(倍)", "自由现金流覆盖(倍)", "货币资金/分红(倍)",
         "筹资净额/分红(倍)", "拆股情况",
     ]

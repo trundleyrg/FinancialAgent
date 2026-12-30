@@ -74,7 +74,7 @@ def test_no_duplicate_kind_within_year(code, start_year, end_year):
     「2024年中期权益分派」被标成 annual,与年度分配撞键 → 年度那笔被覆盖。
     """
     for year in range(start_year, end_year + 1):
-        for kind in ("annual", "interim"):
+        for kind in ("annual", "interim", "q1", "q2", "q3"):
             same = [e for e in _events(code, year) if e[2] == kind]
             assert len(same) <= 1, (
                 f"{code} {year} 有 {len(same)} 笔 {kind} 分红(重复入库)"
@@ -176,7 +176,7 @@ def test_000933_2024_keeps_both_dividends():
     """回归防线:神火 000933 2024 的年度(5.0)与中期(3.0)两笔都要在。
 
     修复前:「2024年中期权益分派实施公告」被标成 annual → 与年度分配
-    撞 dedup 键 → 年度那笔被覆盖 → 分红率算成 15.67%(真实 41.79%)。
+    撞 dedup 键 → 年度那笔被覆盖 → 分红率算成 15.67%(真实约 41.6%)。
     """
     evs = _events("000933", 2024)
     by_kind = {}
@@ -187,7 +187,7 @@ def test_000933_2024_keeps_both_dividends():
     assert sum((e[0] or 0) for e in by_kind["annual"]) == pytest.approx(5.0)
     assert sum((e[0] or 0) for e in by_kind["interim"]) == pytest.approx(3.0)
 
-    # 合计 8.0 元/10股 = 0.80 元/股,分红总额约 18 亿
+    # 合计 8.0 元/10股 = 0.80 元/股,分红总额约 17.9 亿
     summary = _summary("000933", 2024, 2024)
     shares = _shares("000933", 2024, 2024)
     facts = compute_sustainability(
@@ -195,6 +195,43 @@ def test_000933_2024_keeps_both_dividends():
     )
     row = facts["dividend_sustainability"]["by_year"][0]
     assert row["每股分红(元)"] == pytest.approx(0.80, abs=0.005)
-    assert row["分红总额(亿元)"] == pytest.approx(18.0, abs=0.2)
-    # 分红率 = 18.0 / 43.07 ≈ 41.8%(修复前是 15.67%)
-    assert row["分红率(%)"] == pytest.approx(41.79, abs=0.1)
+    # 分红总额:年度用公告披露的**实际派发额**(11.17 亿,已剔除回购专户
+    # 15,420,360 股不参与分配的部分),中期 3.00/10股 × 22.50 亿股 = 6.75 亿,
+    # 合计约 17.92 亿。
+    assert row["分红总额(亿元)"] == pytest.approx(17.92, abs=0.2)
+    # 分红率 = 17.92 / 43.07 ≈ 41.6%(修复前是 15.67%)
+    #
+    # ⚠️ 与公司年报自报的 41.78% 差 0.17pp:年报按**预案**口径算
+    # (年度 5.00/10 × 总股本 22.49 亿股,含不参与分配的回购专户股),
+    # 而这里用公告披露的**实际派发额**。两者都自洽,这里选实际派发额 ——
+    # 它与「经营现金流 ÷ 分红总额」的分母口径一致(真金白银掏出去的钱)。
+    assert row["分红率(%)"] == pytest.approx(41.61, abs=0.1)
+
+
+def test_002236_keeps_annual_and_q3_both():
+    """回归防线:大华 002236 的「年度」与「前三季度」两笔都要在。
+
+    修复前:「2023年前三季度权益分派实施公告」被标成 annual → 与同年
+    「2023年年度权益分派实施公告」撞 dedup 键 → 年度那笔(3.82 元/10股)
+    被覆盖丢失,只剩前三季度那笔(3.10)→ 每股分红与分红率全错。
+    """
+    for year, annual_per10, q3_per10 in ((2023, 3.82, 3.101383), (2025, 3.70, 1.85)):
+        evs = _events("002236", year)
+        by_kind = {}
+        for e in evs:
+            by_kind.setdefault(e[2], []).append(e)
+        assert "annual" in by_kind, f"{year} 年度分配缺失"
+        assert "q3" in by_kind, f"{year} 前三季度分配缺失"
+        assert sum((e[0] or 0) for e in by_kind["annual"]) == pytest.approx(annual_per10)
+        assert sum((e[0] or 0) for e in by_kind["q3"]) == pytest.approx(q3_per10)
+
+    # 每股分红 = (年度 + 前三季度) / 10
+    summary = _summary("002236", 2023, 2023)
+    shares = _shares("002236", 2023, 2023)
+    facts = compute_sustainability(
+        summary, {"2023": _events_and_shares("002236", 2023)}, shares, {},
+    )
+    row = facts["dividend_sustainability"]["by_year"][0]
+    assert row["每股分红(元)"] == pytest.approx(
+        (3.82 + 3.101383) / 10, abs=0.001
+    )

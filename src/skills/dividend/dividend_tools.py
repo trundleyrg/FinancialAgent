@@ -316,14 +316,25 @@ def compute_debt_breakdown(
     return interest, non_interest, total, interest_pct, non_interest_pct
 
 
+def _summary_period(m: dict[str, Any] | None) -> str:
+    """三年表摘要里该年用的报告期(FY / H1 / Q3 / Q1),缺省 FY。"""
+    return str((m or {}).get("report_period") or "FY").upper()
+
+
 def compute_revenue_profit_changes(
     multi_year_summary: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """按年份排序算营收 / 归母净利润的 YoY 增速 + CAGR(首年→末年)。
 
+    **报告期不可比时不算 YoY** —— 上一年是 FY、这一年只有 Q3(9 个月累计)，
+    直接比会得出假暴跌(实测军信股份 301109:2026 Q3 营收 24.25 亿 vs
+    2025 FY 27.48 亿 → 假的 -11.74%;同报告期比(2026 Q3 vs 2025 Q3)
+    实际是 **+12.11%**)。报告正文里的同比由 sustainability 模块用
+    「上一年同报告期」算,这里的趋势表只是配套 CSV/图,口径不一致就留空。
+
     Args:
         multi_year_summary: {year_str: {"operating_revenue": float,
-                              "net_profit": float}}
+                              "net_profit": float, "report_period": str}}
 
     Returns:
         {
@@ -342,6 +353,14 @@ def compute_revenue_profit_changes(
         m = multi_year_summary.get(y) or {}
         rev = m.get("operating_revenue")
         prof = m.get("net_profit")
+        # 期间不同 → 不可比(拿 9 个月累计与 12 个月全年比 = 假暴跌)
+        comparable = i == 0 or _summary_period(m) == _summary_period(
+            multi_year_summary.get(years[i - 1])
+        )
+        if not comparable:
+            revenue_yoy.append(None)
+            profit_yoy.append(None)
+            continue
         if i == 0 or rev is None or rev <= 0:
             revenue_yoy.append(0.0)
         else:
@@ -559,7 +578,7 @@ def query_dividend_events(
 
     返回字段:cash_per_10_shares, bonus_shares_per_10, capitalized_shares_per_10,
     cash_dividend_total(公告披露的现金分红总额,分红率的权威分子),
-    dividend_kind(annual/interim), event_type, event_date, scheme_description。
+    dividend_kind(annual/interim/q1/q2/q3), event_type, event_date, scheme_description。
     失败(DB 异常/未连接)返回 []。
 
     **报告期口径**:分红事件按分配所属的**年报年度**记(``report_period`` 恒为
@@ -920,10 +939,23 @@ def compute_target_returns_table(
             WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
               AND event_type = 'cash_dividend'
               AND cash_per_10_shares IS NOT NULL AND cash_per_10_shares > 0
+              AND COALESCE(dividend_kind, 'annual') = 'annual'
             ORDER BY cash_per_10_shares DESC LIMIT 1
             """,
             [stock_code, report_year],
         ).fetchone()
+        if not events:
+            # 该年没有年度分配(只有期中分配)→ 退化取最大的那笔
+            events = conn.execute(
+                """
+                SELECT cash_per_10_shares FROM capital_change_events
+                WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
+                  AND event_type = 'cash_dividend'
+                  AND cash_per_10_shares IS NOT NULL AND cash_per_10_shares > 0
+                ORDER BY cash_per_10_shares DESC LIMIT 1
+                """,
+                [stock_code, report_year],
+            ).fetchone()
     except Exception:
         events = None
     if events:

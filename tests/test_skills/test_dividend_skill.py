@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+import pandas as pd
+
 from src.skills import run_skill
 from src.skills.dividend.dividend_report import build_dividend_report
 from src.skills.dividend.dividend_tools import (
@@ -413,7 +415,17 @@ def test_extract_dividend_info_events_empty_does_not_fall_back():
 
 
 def test_render_dividend_trend_chart_uses_events_per_year(tmp_path):
-    """多年趋势图:有 events 的年份走 events,无 events 退到现金流。"""
+    """多年趋势图:有 events 的年份走 events。
+
+    事件源**可用**时,某年没有 events = 真的没分红(还没到分配节点),
+    **不退到现金流** —— 与报告正文(sustainability 模块)口径一致。
+
+    为什么改:当年现金流量表里付的股利主要是**上一年度**的分配(年度分配
+    次年 5-7 月实施)。实测军信股份 301109 的 2026(Q3):现金流量表
+    「分配股利、利润或偿付利息支付的现金」8.05 亿其实是 2025 年度分配
+    (2026-04 派发)+ 利息,拿来当 2026 年的分红会算出「分红率 123.33%」
+    这种假数 —— 而报告正文里同一项是 N/A。图比正文"有料"会误导读者。
+    """
     multi_year_summary = {
         "2022": {
             "operating_revenue": 4e9, "net_profit": 8e8,
@@ -421,7 +433,7 @@ def test_render_dividend_trend_chart_uses_events_per_year(tmp_path):
         },
         "2023": {
             "operating_revenue": 5e9, "net_profit": 1e9,
-            "cash_for_dividend_and_interest": 5e8,  # 无 events,退到这 50%
+            "cash_for_dividend_and_interest": 5e8,  # 若用这个 50%(但不该用)
         },
         "2024": {
             "operating_revenue": 6e9, "net_profit": 1.2e9,
@@ -445,11 +457,11 @@ def test_render_dividend_trend_chart_uses_events_per_year(tmp_path):
     )
     assert chart_path == out
     assert out.exists()
-    # 表里 payout_ratio:2022→7.5%(6e7/8e8*100),2023→50%(退到现金流),2024→5%(6e7/1.2e9*100)
-    # 注意 2023 用的是现金流 5e8/1e9=50%
+    # 表里 payout_ratio:2022→7.5%(6e7/8e8*100),2024→5%(6e7/1.2e9*100)
+    # 2023 没有 events → 留空(不用现金流 5e8/1e9=50%)
     payout_col = table["分红率(%)"]
     assert payout_col["2022"] == 7.5
-    assert payout_col["2023"] == 50.0
+    assert pd.isna(payout_col["2023"])   # 没有 events → 留空(不用现金流)
     assert payout_col["2024"] == 5.0
 
 
@@ -496,10 +508,10 @@ def test_fmt_split_qty_integer_vs_decimal():
 
 
 def test_build_dividend_extra_columns_no_split_no_cash():
-    """无 events + 无 cash_for_dividend:金额=0,拆股=无。"""
+    """无现金分红事件时金额留空,拆股=无。"""
     m = {"2023": {"cash_for_dividend_and_interest": None}}
     extras = _build_dividend_extra_columns(m, {}, {})
-    assert extras["分红总金额(亿元)"] == [0.0]
+    assert extras["分红总金额(亿元)"] == [None]
     assert extras["拆股情况"] == ["无"]
 
 
@@ -518,7 +530,7 @@ def test_build_dividend_extra_columns_only_cash():
 
 
 def test_build_dividend_extra_columns_bonus_only():
-    """纯送股(无现金):事件没有 cash,金额退到现金流字段(0),拆股=10送3。"""
+    """纯送股(无现金):现金分红金额留空,拆股=10送3。"""
     m = {
         "2023": {"cash_for_dividend_and_interest": 0},
     }
@@ -530,7 +542,7 @@ def test_build_dividend_extra_columns_bonus_only():
         }],
     }
     extras = _build_dividend_extra_columns(m, events, {"2023": 1e8})
-    assert extras["分红总金额(亿元)"] == [0.0]  # 无 cash
+    assert extras["分红总金额(亿元)"] == [None]  # 无 cash
     assert extras["拆股情况"] == ["10送3"]
 
 
@@ -552,7 +564,7 @@ def test_build_dividend_extra_columns_combination_event():
 
 
 def test_build_dividend_extra_columns_capitalized_only():
-    """纯转增(无送无派):拆股=10转2,金额=0。"""
+    """纯转增(无送无派):拆股=10转2,现金分红金额留空。"""
     m = {"2023": {"cash_for_dividend_and_interest": 0}}
     events = {
         "2023": [{
@@ -562,7 +574,7 @@ def test_build_dividend_extra_columns_capitalized_only():
         }],
     }
     extras = _build_dividend_extra_columns(m, events, {"2023": 1e8})
-    assert extras["分红总金额(亿元)"] == [0.0]
+    assert extras["分红总金额(亿元)"] == [None]
     assert extras["拆股情况"] == ["10转2"]
 
 
@@ -1066,7 +1078,7 @@ def test_skill_fails_fast_when_financial_data_none(monkeypatch, tmp_path):
 def test_skill_payout_ratio_override_llm_value(tmp_path, monkeypatch):
     """端到端:LLM 估错的 payout_ratio(99%)会被 skill 用 events 算的 50% 覆盖。
 
-    验证 build_dividend_report 的 payout_ratio_override 在 skill run() 里真的传了进来。
+    单期指标和报告的多年序列使用同一条公告。
     """
     from unittest.mock import MagicMock
 
@@ -1126,17 +1138,18 @@ def test_skill_payout_ratio_override_llm_value(tmp_path, monkeypatch):
         "src.skills.dividend.dividend_skill._fetch_total_shares",
         lambda *a, **k: 1e9,
     )
+    events = [{"event_type": "cash_dividend", "cash_per_10_shares": 0.5, "cash_dividend_total": 5e7}]
     monkeypatch.setattr(
         "src.skills.dividend.dividend_skill.query_dividend_events",
-        lambda *a, **k: [{"event_type": "cash_dividend", "cash_per_10_shares": 0.5}],
+        lambda *a, **k: events,
     )
     monkeypatch.setattr(
         "src.skills.dividend.dividend_skill.query_dividend_events_by_year",
-        lambda *a, **k: {},
+        lambda *a, **k: {"2024": events},
     )
     monkeypatch.setattr(
         "src.skills.dividend.dividend_skill.fetch_total_shares_by_year",
-        lambda *a, **k: {},
+        lambda *a, **k: {"2024": 1e9},
     )
 
     # LLM 估错:输出 payout_ratio=99
@@ -1663,7 +1676,10 @@ def test_compute_target_returns_table_uses_db_fields_only():
     assert "total_shares" not in res["missing_fields"]
     assert "per_share_dividend" not in res["missing_fields"]
     # 600285 2024 应有这些数
-    assert res["total_shares"] == 567143992.0
+    #   总股本取 share_structure 的**期末**数(「本次变动后」列)——
+    #   2024 年末 567,115,486 股,与权益分派公告的「总股本」一致
+    #   (旧实现取的是「本次变动前」的期初数 567,143,992)
+    assert res["total_shares"] == 567115486.0
     assert res["per_share_dividend"] == 0.9  # 9/10
     # close_price(展示用)— 6,207 行已落库,应有
     assert res["current_price"] is not None
@@ -1675,9 +1691,9 @@ def test_compute_target_returns_table_uses_db_fields_only():
     row3 = next(r for r in res["rows"] if r["dividend_yield_pct"] == 3.0)
     # implied_price = 0.9 * 100 / 3 = 30.0
     assert abs(row3["implied_price"] - 30.0) < 0.01
-    # implied_market_cap = 567143992 × 30 / 1e8 = 170.14 亿
-    assert abs(row3["implied_market_cap_yi"] - 170.14) < 0.1, (
-        f"3% 对应市值应≈170.14 亿,实际 {row3['implied_market_cap_yi']}"
+    # implied_market_cap = 567115486 × 30 / 1e8 = 170.13 亿
+    assert abs(row3["implied_market_cap_yi"] - 170.13) < 0.1, (
+        f"3% 对应市值应≈170.13 亿,实际 {row3['implied_market_cap_yi']}"
     )
     # 5% 行
     row5 = next(r for r in res["rows"] if r["dividend_yield_pct"] == 5.0)
