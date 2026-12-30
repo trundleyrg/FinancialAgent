@@ -1,13 +1,11 @@
 """src/skills/ 加载器测试。"""
-from pathlib import Path
-
 import pytest
 
 
-def test_discover_skills_finds_four_skills():
+def test_discover_skills_finds_registered_skills():
     from src.skills._loader import discover_skills
     skills = discover_skills()
-    assert set(skills.keys()) == {"cyclical", "dividend", "fundamental", "summary"}
+    assert set(skills.keys()) == {"cyclical", "dividend", "earnings", "fundamental", "summary"}
     for name, mod in skills.items():
         assert hasattr(mod, "run"), f"{name} 缺少 run()"
         assert hasattr(mod, "DESCRIPTION"), f"{name} 缺少 DESCRIPTION"
@@ -31,7 +29,7 @@ def test_skill_md_has_deepagents_frontmatter():
     """deepagents 标准：SKILL.md 必须以 --- 包围的 YAML frontmatter 起始，含 name + description。"""
     from src.skills._loader import SKILLS_ROOT
     from deepagents.middleware.skills import _parse_skill_metadata
-    for name in ("cyclical", "dividend", "fundamental", "summary"):
+    for name in ("cyclical", "dividend", "earnings", "fundamental", "summary"):
         path = SKILLS_ROOT / name / "SKILL.md"
         content = path.read_text(encoding="utf-8")
         # _parse_skill_metadata 第 2 参数类型为 str
