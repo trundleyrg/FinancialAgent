@@ -22,8 +22,6 @@ from src.skills.cyclical.cyclical_business import (
     "product, expect_driver",
     [
         ("电解铝", "电解铝价格"),
-        ("液铝", "铝价"),
-        ("铝锭", "铝价"),
         ("动力煤", "动力煤价格"),
         ("无烟煤", "无烟煤"),
         ("贫瘦煤", "煤炭价格"),
@@ -48,14 +46,20 @@ def test_match_cycle_driver_known_products(product, expect_driver):
 def test_match_cycle_driver_prefers_specific_keyword():
     """长关键词优先 —— 「电解铝」应先于「铝」命中。
 
-    否则所有铝产品都会拿到同一个驱动变量,分部分析就没意义了。
+    ⚠️ **单字关键词只允许完整匹配**(提交 C5 的规则):「铝」不再匹配
+    「液铝」「铝锭」这类含「铝」但驱动口径不同的产品名 —— 否则所有铝产品
+    都会拿到同一个驱动变量,分部分析就没意义了。没命中就返回 None,
+    让 LLM 自己判断,别假装知道。
     """
     hit = match_cycle_driver("电解铝")
     assert hit["matched_keyword"] == "电解铝"
     assert "氧化铝" in hit["driver"]
 
-    generic = match_cycle_driver("铝锭")
-    assert generic["matched_keyword"] == "铝"
+    # 单字「铝」:只有产品名**就是**「铝」时才命中
+    assert match_cycle_driver("铝")["matched_keyword"] == "铝"
+    # 「液铝」「铝锭」含「铝」但不是「铝」→ 不命中
+    assert match_cycle_driver("液铝") is None
+    assert match_cycle_driver("铝锭") is None
 
 
 def test_match_cycle_driver_returns_none_for_unknown():
