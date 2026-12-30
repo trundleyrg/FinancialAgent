@@ -127,3 +127,26 @@ def test_config_conflict_classified_as_conflict():
             "with a different configuration than existing connections"
         )
     )
+
+
+def test_empty_placeholder_can_be_initialized(tmp_path):
+    from src.db.db_connector import DatabaseConnector
+
+    path = tmp_path / "empty.duckdb"
+    path.touch()
+    with DatabaseConnector("duckdb", str(path)) as db:
+        assert db.sql.execute("SELECT 1").fetchone()[0] == 1
+
+
+def test_empty_database_with_wal_is_preserved(tmp_path):
+    from src.db import db_connector as mod
+
+    path = tmp_path / "empty.duckdb"
+    path.touch()
+    wal = tmp_path / "empty.duckdb.wal"
+    wal.write_bytes(b"preserve")
+    with patch.object(mod.duckdb, "connect", side_effect=OSError("not a valid DuckDB database file")) as connect:
+        with pytest.raises(OSError):
+            mod.DatabaseConnector("duckdb", str(path))
+    connect.assert_called_once()
+    assert path.exists() and wal.read_bytes() == b"preserve"

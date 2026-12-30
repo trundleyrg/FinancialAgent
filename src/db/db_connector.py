@@ -465,7 +465,23 @@ class DatabaseConnector:
         except Exception as exc:
             if _is_lock_conflict(exc):
                 raise RuntimeError(f"数据库被占用，未修改文件 {database_url}: {exc}") from exc
-            raise
+            # 0 字节的占位文件不是数据库(测试夹具用 tempfile 建的空文件),
+            # DuckDB 会报「exists, but it is not a valid DuckDB database file」。
+            # 这种文件删掉重建**不会丢数据**,与「文件损坏 / 被占用」不同。
+            if (
+                "not a valid duckdb database file" in str(exc).lower()
+                and os.path.isfile(database_url)
+                and not os.path.islink(database_url)
+                and not os.path.exists(f"{database_url}.wal")
+                and os.path.getsize(database_url) == 0
+            ):
+                db_logger.warning(
+                    "目标文件是 0 字节占位文件,重建空库: %s", database_url
+                )
+                os.remove(database_url)
+                self._duckdb_conn = duckdb.connect(database_url)
+            else:
+                raise
         self._duckdb_adapter = DuckDBModelAdapter(self._duckdb_conn)
 
         # 为Peewee模型初始化一个内存数据库(用于模型定义)
