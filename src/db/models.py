@@ -1081,16 +1081,15 @@ class FinancialExtractionSchema(BaseModel):
     @field_validator('gross_margin', 'profit_margin', 'roe', mode='before')
     @classmethod
     def handle_percentage_strings(cls, v):
-        """
-        处理 LLM 可能返回的带百分号的字符串 (如 "25.5%") 
-        或者将 0.255 统一格式化为百分比数值。
-        """
+        """处理 LLM 可能返回的带百分号字符串 (如 "25.5%")，返回新 dict 不原地修改入参。"""
         if isinstance(v, dict) and 'value' in v:
             val = v['value']
             if isinstance(val, str) and '%' in val:
                 try:
-                    v['value'] = float(val.replace('%', ''))
-                    v['unit'] = '%'
+                    copied = dict(v)
+                    copied['value'] = float(val.replace('%', '').strip())
+                    copied['unit'] = '%'
+                    return copied
                 except ValueError:
-                    pass
+                    return v
         return v
