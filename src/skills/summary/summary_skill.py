@@ -13,7 +13,8 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from src.graph.state import FinancialState
 from src.skills._loader import read_skill_description
-from src.skills.summary.summary_tools import analysis_weights, risk_reward_ratio
+from src.skills.summary.summary_tools import analysis_weights
+from src.tools.valuation_scenarios import verified_targets
 from src.tools.skill_result_writer import save_skill_result
 
 logger = logging.getLogger("Skills.Summary")
@@ -59,28 +60,10 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
 
     try:
         weights = analysis_weights((cyclical_analysis or {}).get("cycle_position"))
-        prices = (fundamental_analysis or {}).get("price_targets") or {}
-        downside = prices.get("downside_price", prices.get("stop"))
-        ratio = risk_reward_ratio(prices.get("current"), prices.get("target"), downside)
-        missing = prices.get("unavailable_inputs") or [
-            field
-            for field, value in (
-                ("current_price", prices.get("current")),
-                ("target", prices.get("target")),
-                ("downside_price", downside),
-            )
-            if value is None
-        ]
-        unavailable_reason = None
-        if ratio is None:
-            if missing:
-                unavailable_reason = f"缺少有效输入：{', '.join(missing)}"
-            else:
-                unavailable_reason = "估值价格应满足悲观情景价 < 当前价 < 基准情景价"
-        valuation = {
-            "risk_reward_ratio": ratio,
-            "risk_reward_unavailable_reason": unavailable_reason,
-        }
+        prices = verified_targets((fundamental_analysis or {}).get("price_targets") or {})
+        valuation = {key: prices[key] for key in ("risk_reward_ratio", "risk_reward_unavailable_reason")}
+        if fundamental_analysis:
+            fundamental_analysis = {**fundamental_analysis, "price_targets": prices, **valuation}
 
         # 1. 拼装 prompt（通过占位符注入，避免 JSON 花括号被当成模板变量）
         system_msg = (
@@ -112,6 +95,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
         result["analysis_timestamp"] = datetime.now().isoformat()
         result["analysis_weights"] = weights
         result.update(valuation)
+        result["price_targets"] = prices
 
         logger.info(
             "总结分析完成: %s, 综合评级: %s",
@@ -137,7 +121,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
                 folder = DATA_DIR / code / "memory"
                 folder.mkdir(parents=True, exist_ok=True)
                 report = build_markdown_report({
-                    "session_info": {"company": company_name, "stock_code": code},
+                    "session_info": {"company": company_name, "stock_code": code, "report_year": report_year},
                     "cyclical_analysis": cyclical_analysis,
                     "fundamental_analysis": fundamental_analysis,
                     "summary": result,

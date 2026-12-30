@@ -16,6 +16,9 @@ class ValuationScenarios(TypedDict):
     downside_eps: float
     downside_pe: float
     source: NotRequired[str]
+    forecast_period: NotRequired[str]
+    as_of: NotRequired[str]
+    assumptions_date: NotRequired[str]
 
 
 class FinancialState(TypedDict):

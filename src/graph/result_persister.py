@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
+from src.tools.valuation_scenarios import render_valuation
+
 
 def load_trace_from_jsonl(jsonl_path: str) -> List[Dict[str, Any]]:
     """从 jsonl 文件加载对话追踪记录"""
@@ -286,7 +288,9 @@ def build_markdown_report(
 | 资产周转率 | {fundamental.get('efficiency', {}).get('asset_turnover', 'N/A')} | {fundamental.get('efficiency', {}).get('analysis', '')} |
 | 存货周转天数 | {fundamental.get('efficiency', {}).get('inventory_turnover_days', 'N/A')} | - |
 
-### 3.6 分析结论
+{render_valuation(fundamental["price_targets"]) if fundamental.get("price_targets") else ""}
+
+### 3.7 分析结论
 
 **投资评级: {fundamental.get('investment_rating', 'N/A')}**
 

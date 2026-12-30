@@ -25,7 +25,9 @@ from src.tools.calculation_tools import (
 from src.tools.db_tools import get_all_financial_data
 from src.tools.market_data_tool import get_stock_market_data
 from src.tools.skill_result_writer import save_skill_result
-from src.tools.valuation_fetcher import load_valuation_percentile
+from src.tools.stock_daily_price_fetcher import load_daily_prices
+from src.tools.valuation_fetcher import load_valuation_history
+from src.tools.valuation_scenarios import iso_date, select_quote
 
 logger = logging.getLogger("Skills.Fundamental")
 
@@ -40,6 +42,34 @@ _USER_PROMPT = (
 )
 
 DESCRIPTION = read_skill_description(SKILL_DIR / "SKILL.md")
+
+
+def _valuation_quote(code, scenarios):
+    if not code:
+        return {}
+    if "as_of" in scenarios:
+        cutoff = iso_date(scenarios["as_of"])
+        if not cutoff:
+            return {}
+        snapshots = load_valuation_history(code, end_date=cutoff)
+        return select_quote([{
+            "date": row["snapshot_date"], "close": row.get("close_price"),
+            "pe": row.get("pe_ratio"), "pb": row.get("pb_ratio"),
+            "market_cap": row.get("total_market_cap"),
+            "source": row.get("source") or "stock_market_snapshot",
+        } for row in snapshots], cutoff)
+
+    history = (get_stock_market_data(code) or {}).get("pe_pb_history") or []
+    # 行情聚合器的日线回退行可能沿用快照日期，改用真实交易日。
+    daily = next((row for row in history if isinstance(row, dict)
+                  and row.get("source") == "db:stock_daily_price"), None)
+    if daily:
+        history = [row for row in history if row is not daily]
+        for row in reversed(load_daily_prices(code)):
+            if row.get("close_price") is not None:
+                history.append({**daily, "date": row["trade_date"], "close": row["close_price"]})
+                break
+    return select_quote(history)
 
 
 def run(state: FinancialState, llm) -> Dict[str, Any]:
@@ -91,28 +121,15 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             financial_data, previous_data if any(previous_data.values()) else None,
         )
 
-        # 3. 获取市场估值数据（优先读 valuation_fetcher 快照，回退 market_data）
-        market_data: Dict[str, Any] = {}
-        pe_ratio: float = 0.0
-        pb_ratio: float = 0.0
-        current_price: float = 0.0
-        market_cap: float = 0.0
-        quote: Dict[str, Any] = {}
-        if stock_code:
-            snap = load_valuation_percentile(stock_code) or {}
-            pe_ratio = snap.get("pe_ttm") or 0.0
-            pb_ratio = snap.get("pb") or 0.0
-            current_price = snap.get("close_price") or 0.0
-            market_cap = snap.get("total_market_cap") or 0.0
-            market_data = get_stock_market_data(stock_code) or {}
-            history = market_data.get("pe_pb_history") or []
-            if history and isinstance(history[-1], dict):
-                latest = history[-1]
-                quote = latest
-                pb_ratio = pb_ratio or latest.get("pb") or 0.0
-                current_price = current_price or latest.get("close") or 0.0
-
-        price_targets = build_price_targets(quote, state.get("valuation_scenarios") or {})
+        scenarios = state.get("valuation_scenarios") or {}
+        try:
+            quote = _valuation_quote(stock_code, scenarios)
+        except Exception as exc:
+            logger.warning("估值行情读取失败 %s: %s", stock_code, exc)
+            quote = {}
+        price_targets = build_price_targets(quote, scenarios)
+        if price_targets["current"] is None:
+            quote = {}
         analysis_metrics = {
             "price_targets": price_targets,
             "profitability": {**profitability, **calculate_expense_rates(income_statement)},
@@ -121,10 +138,10 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             "solvency": solvency,
             "growth": growth,
             "market_valuation": {
-                "pe_ratio": pe_ratio,
-                "pb_ratio": pb_ratio,
-                "current_price": current_price,
-                "market_cap": market_cap,
+                "pe_ratio": quote.get("pe"),
+                "pb_ratio": quote.get("pb"),
+                "current_price": price_targets["current"],
+                "market_cap": quote.get("market_cap"),
             },
         }
 
@@ -150,6 +167,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
         )
         result = chain.invoke({"system": system_msg, "user": user_msg})
         result["price_targets"] = price_targets
+        for field in ("risk_reward_ratio", "risk_reward_unavailable_reason"):
+            result[field] = price_targets[field]
 
         logger.info(
             "基本面分析完成: %s, 评级: %s",

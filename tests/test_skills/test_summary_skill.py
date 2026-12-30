@@ -78,7 +78,6 @@ def test_summary_uses_fundamental_price_scenarios(monkeypatch, downside_eps, exp
     from src.skills.summary import summary_skill
 
     monkeypatch.setattr(fundamental_skill, "get_all_financial_data", lambda **kwargs: {})
-    monkeypatch.setattr(fundamental_skill, "load_valuation_percentile", lambda code: {})
     monkeypatch.setattr(fundamental_skill, "get_stock_market_data", lambda code: {
         "pe_pb_history": [{"close": 10, "source": "test_close"}],
     })
