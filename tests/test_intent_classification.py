@@ -10,8 +10,13 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent.parent / ".env")
 
 
-def test_classify_pharmaceutical_as_defensive():
-    """制药类公司应被分类为 defensive"""
+def test_classify_pharmaceutical_as_fundamental():
+    """制药类公司 → fundamental(默认类型)。
+
+    提交 A2「将未实现的分类归入基本面分析并统一可执行类型」后,可执行类型
+    只有 cyclical / dividend / fundamental 三种 —— defensive、growth 等
+    未实现的分类不再单独产出,一律落到 fundamental。
+    """
     from src.graph.coordinator_nodes import create_intent_classification_node
 
     node = create_intent_classification_node(llm=None)
@@ -23,7 +28,7 @@ def test_classify_pharmaceutical_as_defensive():
 
     assert "stock_types" in result
     assert isinstance(result["stock_types"], list)
-    assert "defensive" in result["stock_types"]
+    assert "fundamental" in result["stock_types"]
     assert result["status"] == "processing"
 
 
