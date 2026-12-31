@@ -21,10 +21,24 @@ class SkillAnalysisResultRepository(StockRecordsRepository):
 
 
 class StockDailyPriceRepository(StockRecordsRepository):
+    def latest_close(self, code):
+        return self.connector.sql.execute(
+            """SELECT close_price, trade_date FROM stock_daily_price
+               WHERE stock_code = ? AND close_price IS NOT NULL ORDER BY trade_date DESC LIMIT 1""",
+            [code],
+        ).fetchone()
+
     table_name = "stock_daily_price"
 
 
 class StockMarketSnapshotRepository(StockRecordsRepository):
+    def latest_close(self, code):
+        return self.connector.sql.execute(
+            """SELECT close_price, snapshot_date FROM stock_market_snapshot
+               WHERE stock_code = ? AND close_price IS NOT NULL ORDER BY snapshot_date DESC LIMIT 1""",
+            [code],
+        ).fetchone()
+
     table_name = "stock_market_snapshot"
 
 

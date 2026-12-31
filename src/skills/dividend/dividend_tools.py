@@ -15,6 +15,10 @@ from src.config import (
     FINANCIAL_CHART_DPI,
 )
 from src.db.db_connector import get_db
+from src.db.repository import (
+    CapitalChangeEventRepository, ShareStructureRepository, StatementRepository,
+    StockDailyPriceRepository, StockMarketSnapshotRepository,
+)
 from src.tools.calculation_tools import comparable_growth
 from src.tools.market_data_tool import get_dividend_stats
 
@@ -110,7 +114,7 @@ def _compute_dividend_stability_years(
     （实测 600285 2026：2026 无分配事件 → 立即 break → 0 年）。
     """
     try:
-        conn = get_db().sql
+        repo = CapitalChangeEventRepository(get_db())
     except Exception:
         return 0
     years = 0
@@ -118,21 +122,7 @@ def _compute_dividend_stability_years(
     # 年中分析时最多额外扫描当年尚未公告的分配。
     for back in range(DIVIDEND_STABILITY_MAX_YEARS + int(partial_current)):
         year = current_year - back
-        row = conn.execute(
-            """
-            SELECT COUNT(*) FROM capital_change_events
-            WHERE stock_code = ?
-              AND report_year = ?
-              AND report_period = ?
-              AND event_type = 'cash_dividend'
-              AND (
-                    (cash_per_10_shares IS NOT NULL AND cash_per_10_shares > 0)
-                 OR (cash_dividend_total IS NOT NULL AND cash_dividend_total > 0)
-              )
-            """,
-            [stock_code, year, "FY"],
-        ).fetchone()
-        if row and row[0] > 0:
+        if repo.has_cash_dividend(stock_code, year):
             years += 1
         elif back == 0 and partial_current:
             # 当年(年中分析)的年度分配还没公告 → 跳过,继续往前数
@@ -524,44 +514,8 @@ def query_dividend_events(
     **报告期口径**:分红事件按分配所属的**年报年度**记(``report_period`` 恒为
     'FY'),与分析期间无关,因此这里的 ``period`` 参数**被忽略**、固定按 FY 查。
     """
-    try:
-        conn = get_db().sql
-    except Exception:
-        return []
-    rows = conn.execute(
-        """
-        SELECT cash_per_10_shares, bonus_shares_per_10, capitalized_shares_per_10,
-               cash_dividend_total, dividend_kind,
-               event_type, event_date, scheme_description
-        FROM capital_change_events
-        WHERE stock_code = ?
-          AND report_year = ?
-          AND report_period = ?
-          AND event_type IN (
-              'cash_dividend', 'bonus_share',
-              'capitalized_share', 'combination'
-          )
-          AND (cash_per_10_shares > 0
-               OR bonus_shares_per_10 > 0
-               OR capitalized_shares_per_10 > 0
-               OR cash_dividend_total > 0)
-        ORDER BY event_date
-        """,
-        [stock_code, year, "FY"],
-    ).fetchall()
-    return [
-        {
-            "cash_per_10_shares": r[0],
-            "bonus_shares_per_10": r[1],
-            "capitalized_shares_per_10": r[2],
-            "cash_dividend_total": r[3],
-            "dividend_kind": r[4],
-            "event_type": r[5],
-            "event_date": r[6],
-            "scheme_description": r[7],
-        }
-        for r in rows
-    ]
+    grouped = query_dividend_events_by_year(stock_code, year, year)
+    return (grouped or {}).get(str(year), [])
 
 
 def query_dividend_events_by_year(
@@ -580,44 +534,10 @@ def query_dividend_events_by_year(
     分红总额退到现金流兜底(含利息,偏大)→「连续分红年限」算成 0。
     """
     try:
-        conn = get_db().sql
-    except Exception:
+        return CapitalChangeEventRepository(get_db()).distributions(stock_code, start_year, end_year)
+    except Exception as exc:
+        logger.warning("分红公告查询失败 %s: %s", stock_code, exc)
         return None
-    rows = conn.execute(
-        """
-        SELECT report_year, cash_per_10_shares, bonus_shares_per_10,
-               capitalized_shares_per_10, cash_dividend_total, dividend_kind,
-               event_type, event_date, scheme_description
-        FROM capital_change_events
-        WHERE stock_code = ?
-          AND report_year BETWEEN ? AND ?
-          AND report_period = ?
-          AND event_type IN (
-              'cash_dividend', 'bonus_share',
-              'capitalized_share', 'combination'
-          )
-          AND (cash_per_10_shares > 0
-               OR bonus_shares_per_10 > 0
-               OR capitalized_shares_per_10 > 0
-               OR cash_dividend_total > 0)
-        ORDER BY report_year, event_date
-        """,
-        [stock_code, start_year, end_year, "FY"],
-    ).fetchall()
-    result: dict[str, list[dict[str, Any]]] = {}
-    for r in rows:
-        d = {
-            "cash_per_10_shares": r[1],
-            "bonus_shares_per_10": r[2],
-            "capitalized_shares_per_10": r[3],
-            "cash_dividend_total": r[4],
-            "dividend_kind": r[5],
-            "event_type": r[6],
-            "event_date": r[7],
-            "scheme_description": r[8],
-        }
-        result.setdefault(str(r[0]), []).append(d)
-    return result
 
 
 def fetch_total_shares_by_year(
@@ -628,59 +548,20 @@ def fetch_total_shares_by_year(
     注意:同一公司在不同年份的 total_shares 可能因送转/增发而变化——分年取值
     才能让 ``(cash_per_10_shares / 10) × total_shares`` 算申报分红总额时用对股本。
 
-    兜底 (fallback):在 ``[start_year, end_year]`` 窗口内某一年 share_structure 缺失
-    或 ``total_shares`` 为 NULL 时,**先用同年段内其他年份前/后承接填充**;
-    同年段内完全无数据时,再向更早/更晚年份做一次扩展查询,以最近一年的值兜底。
-    这是通用兜底:任何股票 share_structure 抽取稀疏(常见问题:PDF 章节里没显式
-    「股份总数」行、或解析器把零值/空单元格误判)都可由此函数自动复用最近一年的值,
-    而不是返空让上游算出 0 元分红的退化结果。
+    缺失年份以距离最近的已披露股本补齐，等距时取较早年度。
 
     **报告期口径**:share_structure 的 ``report_period`` 恒为 'FY'
     (股份变动情况只在年报披露),与分析期间无关,因此 ``period`` 参数**被忽略**。
     """
     try:
-        conn = get_db().sql
-    except Exception:
+        pool = ShareStructureRepository(get_db()).annual_totals(stock_code)
+    except Exception as exc:
+        logger.warning("股本查询失败 %s: %s", stock_code, exc)
         return {}
-    rows = conn.execute(
-        """
-        SELECT report_year, total_shares FROM share_structure
-        WHERE stock_code = ?
-          AND report_year BETWEEN ? AND ?
-          AND report_period = ?
-          AND total_shares IS NOT NULL
-        """,
-        [stock_code, start_year, end_year, "FY"],
-    ).fetchall()
-    by_year: dict[str, float] = {str(r[0]): float(r[1]) for r in rows if r[1] is not None}
-
-    expected_years = list(range(start_year, end_year + 1))
-    missing_years = [y for y in expected_years if str(y) not in by_year]
-    if missing_years:
-        # 扩展查询:在窗口外找任何非 NULL 的 total_shares,作为年段外的兜底池
-        extended = conn.execute(
-            """
-            SELECT report_year, total_shares FROM share_structure
-            WHERE stock_code = ?
-              AND report_period = ?
-              AND total_shares IS NOT NULL
-              AND (report_year < ? OR report_year > ?)
-            ORDER BY report_year
-            """,
-            [stock_code, "FY", start_year, end_year],
-        ).fetchall()
-        extended_years = [(int(r[0]), float(r[1])) for r in extended if r[1] is not None]
-
-        # 候选兜底:同年段已有数据 ∪ 扩展查询得到的年份
-        # (同年段里有部分数据时,优先用窗口内的最近值)
-        candidate_pool = {int(y): float(by_year[str(y)]) for y in by_year.keys()}
-        candidate_pool.update({y: v for y, v in extended_years})
-
-        if candidate_pool:
-            for y in missing_years:
-                nearest = min(candidate_pool.keys(), key=lambda ky: abs(ky - y))
-                by_year[str(y)] = candidate_pool[nearest]
-    return by_year
+    if not pool:
+        return {}
+    return {str(y): pool[min(pool, key=lambda candidate: (abs(candidate - y), candidate))]
+            for y in range(start_year, end_year + 1)}
 
 
 def extract_dividend_info(
@@ -853,93 +734,33 @@ def compute_target_returns_table(
         "missing_fields": [],
     }
 
-    # 取总股本（share_structure 仅存 FY 年度口径）
     try:
-        conn = get_db().sql
-        share_row = conn.execute(
-            """
-            SELECT total_shares FROM share_structure
-            WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
-              AND total_shares IS NOT NULL AND total_shares > 0
-            """,
-            [stock_code, report_year],
-        ).fetchone()
-    except Exception:
-        share_row = None
-    if share_row:
-        result["total_shares"] = float(share_row[0])
-    else:
-        result["missing_fields"].append("total_shares")
-
-    # 取当期每股派息（capital_change_events 恒按 report_period='FY' 归期）
+        total = ShareStructureRepository(get_db()).annual_totals(stock_code, report_year, report_year).get(report_year)
+        if total and total > 0:
+            result["total_shares"] = total
+    except Exception as exc:
+        logger.warning("股本查询失败 %s: %s", stock_code, exc)
     try:
-        events = conn.execute(
-            """
-            SELECT cash_per_10_shares FROM capital_change_events
-            WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
-              AND event_type = 'cash_dividend'
-              AND cash_per_10_shares IS NOT NULL AND cash_per_10_shares > 0
-              AND COALESCE(dividend_kind, 'annual') = 'annual'
-            ORDER BY cash_per_10_shares DESC LIMIT 1
-            """,
-            [stock_code, report_year],
-        ).fetchone()
-        if not events:
-            # 该年没有年度分配(只有期中分配)→ 退化取最大的那笔
-            events = conn.execute(
-                """
-                SELECT cash_per_10_shares FROM capital_change_events
-                WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
-                  AND event_type = 'cash_dividend'
-                  AND cash_per_10_shares IS NOT NULL AND cash_per_10_shares > 0
-                ORDER BY cash_per_10_shares DESC LIMIT 1
-                """,
-                [stock_code, report_year],
-            ).fetchone()
-    except Exception:
-        events = None
-    if events:
-        result["per_share_dividend"] = float(events[0]) / 10.0
-    else:
-        result["missing_fields"].append("per_share_dividend")
+        per_ten = CapitalChangeEventRepository(get_db()).preferred_cash_per_ten(stock_code, report_year)
+        if per_ten:
+            result["per_share_dividend"] = per_ten / 10
+    except Exception as exc:
+        logger.warning("派息查询失败 %s: %s", stock_code, exc)
+    for field in ("total_shares", "per_share_dividend"):
+        if result[field] is None:
+            result["missing_fields"].append(field)
 
-    # 取「当前价格」,记录来源表名 + 取价日期,便于读者核对。
-    # 来源优先级:
-    #   1. stock_market_snapshot — 估值快照(含 PE/PB/总市值),
-    #      是 dividend_yield 的权威来源(与 get_stock_market_data 一致)
-    #   2. stock_daily_price — 纯日线表,快照缺失时兜底
-    try:
-        snap_row = conn.execute(
-            """
-            SELECT close_price, snapshot_date, source FROM stock_market_snapshot
-            WHERE stock_code = ? AND close_price IS NOT NULL
-            ORDER BY snapshot_date DESC LIMIT 1
-            """,
-            [stock_code],
-        ).fetchone()
-    except Exception:
-        snap_row = None
-    if snap_row and snap_row[0] is not None:
-        result["current_price"] = float(snap_row[0])
-        result["current_price_source"] = "stock_market_snapshot"
-        result["current_price_date"] = str(snap_row[1]) if snap_row[1] else None
-
-    if result["current_price"] is None:
+    for repository in (StockMarketSnapshotRepository, StockDailyPriceRepository):
         try:
-            price_row = conn.execute(
-                """
-                SELECT close_price, trade_date FROM stock_daily_price
-                WHERE stock_code = ? AND close_price IS NOT NULL
-                ORDER BY trade_date DESC LIMIT 1
-                """,
-                [stock_code],
-            ).fetchone()
-        except Exception:
-            price_row = None
-        if price_row and price_row[0] is not None:
-            result["current_price"] = float(price_row[0])
-            result["current_price_source"] = "stock_daily_price"
-            result["current_price_date"] = str(price_row[1]) if price_row[1] else None
+            row = repository(get_db()).latest_close(stock_code)
+        except Exception as exc:
+            logger.warning("收盘价查询失败 %s: %s", stock_code, exc)
+            continue
+        if row and row[0] is not None:
+            result["current_price"] = float(row[0])
+            result["current_price_source"] = repository.table_name
+            result["current_price_date"] = str(row[1]) if row[1] else None
+            break
 
     # 计算反推表:必须 per_share + total_shares 都在
     if (
@@ -1006,26 +827,9 @@ def query_quarterly_revenue_series(
     if not stock_code:
         return {}
     try:
-        conn = get_db().sql
+        rows = StatementRepository(get_db()).quarterly_revenue(stock_code)
     except Exception as exc:
         logger.warning("季报营收查询失败 (%s): %s", stock_code, exc)
-        return {}
-
-    try:
-        rows = conn.execute(
-            """
-            SELECT report_year, report_period, operating_revenue
-            FROM quarterly_financial_metrics
-            WHERE stock_code = ?
-              AND scope = 'CURRENT'
-              AND report_period IN ('Q1', 'H1', 'Q3')
-              AND operating_revenue IS NOT NULL
-            ORDER BY report_year, report_period
-            """,
-            [stock_code],
-        ).fetchall()
-    except Exception as exc:
-        logger.warning("季报营收查询异常 (%s): %s", stock_code, exc)
         return {}
 
     if not rows:
@@ -1160,8 +964,7 @@ def get_dividend_stats_with_fallback(
 ) -> Dict[str, Any]:
     """DB 优先读 CapitalChangeEventRepository；空时退到 akshare 实时拉取。"""
     try:
-        from src.db import CapitalChangeEventRepository, ReportKey
-        from src.db.db_connector import get_db
+        from src.db import ReportKey
         repo = CapitalChangeEventRepository(get_db())
         events = repo.list_events(ReportKey(stock_code=stock_code))
         if events:

@@ -154,6 +154,14 @@ class StatementRepository(BaseRepository):
                 out[y] = stmts
         return out
 
+    def quarterly_revenue(self, code):
+        return self.connector.sql.execute(
+            """SELECT report_year, report_period, operating_revenue FROM quarterly_financial_metrics
+               WHERE stock_code = ? AND scope = 'CURRENT' AND report_period IN ('Q1', 'H1', 'Q3')
+               AND operating_revenue IS NOT NULL ORDER BY report_year, report_period""",
+            [code],
+        ).fetchall()
+
     def get_quarterly_metrics(
         self, key: ReportKey,
     ) -> Dict[str, Optional[Dict[str, Any]]]:

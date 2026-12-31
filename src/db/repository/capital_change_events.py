@@ -10,6 +10,48 @@ from src.db.repository.keys import ReportKey
 class CapitalChangeEventRepository(BaseRepository):
     """股本变动事件流查询。"""
 
+    def has_cash_dividend(self, code, year):
+        row = self.connector.sql.execute(
+            """SELECT COUNT(*) FROM capital_change_events
+               WHERE stock_code = ? AND report_year = ? AND report_period = ?
+               AND event_type = 'cash_dividend' AND (cash_per_10_shares > 0 OR cash_dividend_total > 0)""",
+            [code, year, "FY"],
+        ).fetchone()
+        return bool(row and row[0] > 0)
+
+    def distributions(self, code, start, end):
+        """按利润归属年列出现金、送股和转增公告。"""
+        rows = self.connector.sql.execute(
+            """SELECT report_year, cash_per_10_shares, bonus_shares_per_10,
+                      capitalized_shares_per_10, cash_dividend_total, dividend_kind,
+                      event_type, event_date, scheme_description
+               FROM capital_change_events WHERE stock_code = ? AND report_year BETWEEN ? AND ?
+               AND report_period = ?
+               AND event_type IN ('cash_dividend','bonus_share','capitalized_share','combination')
+               AND (cash_per_10_shares > 0 OR bonus_shares_per_10 > 0
+                    OR capitalized_shares_per_10 > 0 OR cash_dividend_total > 0)
+               ORDER BY report_year, event_date""",
+            [code, start, end, "FY"],
+        ).fetchall()
+        fields = ("cash_per_10_shares", "bonus_shares_per_10", "capitalized_shares_per_10",
+                  "cash_dividend_total", "dividend_kind", "event_type", "event_date", "scheme_description")
+        grouped = {}
+        for row in rows:
+            grouped.setdefault(str(row[0]), []).append(dict(zip(fields, row[1:])))
+        return grouped
+
+    def preferred_cash_per_ten(self, code, year):
+        """优先年度分配，缺少年度分配时取最大一笔。"""
+        row = self.connector.sql.execute(
+            """SELECT cash_per_10_shares FROM capital_change_events
+               WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
+               AND event_type = 'cash_dividend' AND cash_per_10_shares > 0
+               ORDER BY CASE WHEN COALESCE(dividend_kind, 'annual') = 'annual' THEN 0 ELSE 1 END,
+                        cash_per_10_shares DESC LIMIT 1""",
+            [code, year],
+        ).fetchone()
+        return float(row[0]) if row else None
+
     def count_events(self, key: ReportKey) -> int:
         return len(self._query("capital_change_events", key))
 

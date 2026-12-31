@@ -52,6 +52,7 @@ from src.tools.market_data_tool import get_stock_market_data
 from src.tools.skill_result_writer import save_skill_result
 from src.tools.valuation_fetcher import load_valuation_percentile
 from src.db.db_connector import get_db
+from src.db.repository import ShareStructureRepository
 
 
 def _fetch_total_shares(
@@ -61,21 +62,9 @@ def _fetch_total_shares(
     if not stock_code:
         return None
     try:
-        row = get_db().sql.execute(
-            """
-            SELECT total_shares FROM share_structure
-            WHERE stock_code = ? AND report_year = ? AND report_period = 'FY'
-            """,
-            [stock_code, year],
-        ).fetchone()
+        return ShareStructureRepository(get_db()).annual_totals(stock_code, year, year).get(year)
     except Exception:
         return None
-    if row and row[0] is not None:
-        try:
-            return float(row[0])
-        except (TypeError, ValueError):
-            return None
-    return None
 
 
 logger = logging.getLogger("Skills.Dividend")
