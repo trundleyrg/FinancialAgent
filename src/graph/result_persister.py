@@ -189,6 +189,7 @@ def _read_dividend_report(latest: Path) -> dict:
 
     return {
         "source_md_name": latest.name,
+        "growth_md": _extract_subsection(sec_dividend, "分红成长质量").strip().removesuffix("---").rstrip(),
         "dividend_summary": _parse_kv_table(
             _extract_first_table(_extract_subsection(sec_dividend, "汇总"))
         ),
@@ -407,6 +408,10 @@ def build_markdown_report(
         by_year_block = (
             f"#### 逐年数据\n\n{div_by_year}\n\n" if div_by_year else ""
         )
+
+        growth_md = dividend.get("growth_md")
+        if growth_md:
+            by_year_block += f"#### 分红成长质量\n\n{growth_md}\n\n"
 
         dividend_section = f"""## 四、红利股分析
 

@@ -52,7 +52,30 @@ from src.tools.market_data_tool import get_stock_market_data
 from src.tools.skill_result_writer import save_skill_result
 from src.tools.valuation_fetcher import load_valuation_percentile
 from src.db.db_connector import get_db
-from src.db.repository import ShareStructureRepository
+from src.db.repository import ReportKey, ShareStructureRepository, StatementRepository
+from src.skills.dividend.dividend_growth import HORIZONS
+
+
+def _growth_inputs(stock_code, raw, start, end):
+    """补取主表以外的年报，保持趋势图、主表和 LLM 的分析窗口不变。"""
+    history = dict(raw)
+    shares = {}
+    if stock_code:
+        try:
+            db = get_db()
+            shares = ShareStructureRepository(db).annual_totals(stock_code, start, end)
+            repo = StatementRepository(db)
+            key = ReportKey(stock_code=stock_code, period="FY")
+            before = min((int(y) for y in raw), default=end + 1) - 1
+            for table in ("consolidated_income_statement", "consolidated_cash_flow_statement"):
+                for year, data in repo.get_multi_year_statement(key, table, start, before).items():
+                    history.setdefault(str(year), {})[table] = data
+        except Exception as exc:
+            logger.warning("分红成长历史数据不完整 (%s): %s", stock_code, exc)
+    summary = build_multi_year_summary(history)
+    for y, row in summary.items():
+        row["basic_eps"] = (history[y].get("consolidated_income_statement") or {}).get("basic_eps")
+    return summary, shares
 
 
 def _fetch_total_shares(
@@ -389,12 +412,16 @@ def run(
 
         # 1c. 多年分红事件 + 逐年总股本 → 「分红持续性 / 经营稳定性」事实指标。
         # 这两个查询同时被后面的趋势图复用,这里只查一次。
+        latest_fy = max((int(y) for y, r in multi_year_summary.items()
+                         if r.get("report_period") == "FY"), default=report_year - 1)
+        growth_start = min(report_year - years_window + 1, latest_fy - max(HORIZONS))
+        growth_summary, growth_shares = _growth_inputs(stock_code, multi_year_raw, growth_start, report_year)
         events_by_year: Dict[str, list[dict[str, Any]]] | None = None
         shares_by_year: Dict[str, float] = {}
         if stock_code and report_year:
             try:
                 events_by_year = query_dividend_events_by_year(
-                    stock_code, report_year - (years_window - 1), report_year,
+                    stock_code, growth_start, report_year,
                     report_period or "FY",
                 )
                 shares_by_year = fetch_total_shares_by_year(
@@ -549,6 +576,8 @@ def run(
                 multi_year_summary, events_by_year, shares_by_year, debt_by_year,
                 current_price=current_price,
                 same_period_prev=same_period_prev or None,
+                growth_summary=growth_summary,
+                growth_shares=growth_shares,
             )
         except Exception as exc:
             logger.warning("持续性/稳定性指标计算失败: %s", exc)
@@ -577,10 +606,16 @@ def run(
             "pb_ratio": dividend_info.get("pb_ratio"),
             "market_cap": dividend_info.get("market_cap"),
         }
+        # 成长质量由固定规则直接渲染，无需模型加工。
+        prompt_facts = dict(facts)
+        if "dividend_sustainability" in facts:
+            prompt_facts["dividend_sustainability"] = {
+                k: v for k, v in facts["dividend_sustainability"].items() if k != "growth"
+            }
         system_msg = (
             _INSTRUCTION
             + "\n\n## 事实指标(由代码计算,禁止自行重算)\n"
-            + json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+            + json.dumps(prompt_facts, ensure_ascii=False, separators=(",", ":"))
             + "\n\n## 当期财务数据（" + str(report_year) + "）\n"
             + json.dumps(filtered_fd, ensure_ascii=False, separators=(",", ":"))
             + "\n\n## 估值参考(仅供附录,不得用于优势/劣势判断)\n"

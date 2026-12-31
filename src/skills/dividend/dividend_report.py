@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
+from src.config import DIVIDEND_DPS_CUT_TOLERANCE
 from src.skills.dividend.dividend_tools import (
     _df_to_markdown_table,
     _md_escape_cell,
@@ -331,7 +332,7 @@ _CALIBER_NOTES: List[str] = [
     "- **波动** = 总体标准差;**同比**与**上一年相同报告期**比较"
     "(H1 vs H1、Q3 vs Q3、FY vs FY)—— 三表里 H1 是 1-6 月累计、FY 是 1-12 月"
     "累计,两者直接比会得出假暴跌;上一年缺该报告期数据则不计算。"
-    "**CAGR** 只在完整年度(FY)之间算,首尾任一 ≤ 0 时不计。",
+    "**CAGR** 只在完整年度(FY)之间算,汇总表取首末正值，固定期限对比不移动端点。",
     "- **报告期口径**:逐年表的「报告期」列标明该年数据是全年(FY)还是"
     "累计窗口(H1 / Q3 / Q1)。年中分析时窗口最后一年通常是不完整期间 —— "
     "它不参与 YoY / CAGR / 负增长 / 每股分红下调等**跨年比较**指标"
@@ -343,6 +344,83 @@ _CALIBER_NOTES: List[str] = [
 # ──────────────────────────────────────────────────────────────────────────────
 # 主函数
 # ──────────────────────────────────────────────────────────────────────────────
+
+
+_GROWTH_GUIDE = [
+    "| 指标 | 反映的能力 |",
+    "|---|---|",
+    "| 每股分红 CAGR | 每股现金回报的增长速度，不含股价变动和再投资 |",
+    "| 基本每股收益 CAGR | 每股盈利能否支撑分红增长 |",
+    "| 每股自由现金流 CAGR | 经营现金流扣除资本开支后，每股可用现金的增长能力 |",
+    "| 分红总额 CAGR | 公司整体现金分配能力，与每股增速对照可观察股本变化的影响 |",
+    "| 分红率 | 企业将多少归母利润用于现金分配，持续提高可能压缩留存空间 |",
+    "| 经营现金流与自由现金流覆盖倍数 | 经营回款和扣除资本开支后的现金能否支付分红 |",
+    "| 增长年份占比、下调次数与最大降幅 | 提高分红的持续性，以及持股现金收入的下行风险 |",
+    "| 停发年数 | 现金回报的连续性，公告缺失时无法确认停发 |",
+]
+
+
+def _growth_report(facts):
+    dividend = facts.get("dividend_sustainability") or {}
+    growth = dividend.get("growth") or {}
+    if not growth:
+        return "\n".join([*_GROWTH_GUIDE, "", "缺少完整年报，暂无法判断分红成长质量。"])
+
+    def span(start, end):
+        return f"{start}–{end}（{int(end) - int(start)}年）"
+
+    def pct(value):
+        return "N/A" if value is None else f"{value:.2f}%"
+
+    ds = dividend.get("summary") or {}
+    ops = (facts.get("operating_stability") or {}).get("summary") or {}
+    periods = []
+    for name, summary, key in (("每股分红", ds, "dps"), ("分红总额", ds, "dividend_total"),
+                               ("营收", ops, "revenue"), ("归母净利", ops, "net_profit")):
+        years = summary.get(key + "_cagr_window")
+        periods.append(f"{name} {span(*years) if years else 'N/A'}")
+    lines = [
+        "**汇总表 CAGR 实际区间**（首末正值）　" + "，".join(periods) + "。",
+        "",
+        "| 期限 | 年报区间 | 每股分红 DPS | 每股收益 EPS | 每股自由现金流 | 分红总额 |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for row in growth["windows"]:
+        cells = [row["label"], span(row["start"], row["end"])]
+        cells.extend(pct(row[key]) for key in ("dps", "eps", "fcfps", "total"))
+        lines.append("| " + " | ".join(cells) + " |")
+    stats = growth["stats"]
+    unknown = "、".join(stats["unknown_years"])
+    pending = f"其中 {unknown} 年的全年分红待核实。" if unknown else ""
+    last = growth["last"]
+    values = "，".join(
+        f"{label} {last[key]:.4f} 元" if last[key] is not None else f"{label} N/A"
+        for key, label in (("dps", "每股分红"), ("eps", "基本每股收益"), ("fcfps", "每股自由现金流"))
+    )
+    changes = (
+        f"增长年份占比 {pct(stats['rise_pct'])}（{stats['rises']}/{stats['pairs']} 个可比年度），"
+        f"下调 {stats['cuts']} 次，最大降幅 {pct(stats['max_cut_pct'])}。"
+        if stats["pairs"] else "缺少可比的相邻年度，无法统计升降。"
+    )
+    interruptions = str(len(stats["zero_years"])) if not stats["unknown_years"] else "待核实"
+    lines += [
+        "",
+        "> 各列均为复合年增长率（CAGR），计算公式为 `(末值 ÷ 初值)^(1 ÷ 间隔年数) − 1`。"
+        "区间截至主表最近完整年报，固定端点缺失或非正时显示 N/A。仅有期中分红时全年金额待核实。",
+        "",
+        *_GROWTH_GUIDE,
+        "",
+        f"**主窗口稳定性**　{changes}停发年数 {interruptions}。{pending}",
+        "",
+        f"**{growth['windows'][0]['end']} 年支付能力**　{values}。",
+        "",
+        "**分红成长质量判断**　" + growth["quality"],
+        "",
+        "> 每股指标按年度送转系数调整，每股自由现金流使用当年年末股本。"
+        f"只比较相邻完整年度，上年分红须为正，变动超过 {DIVIDEND_DPS_CUT_TOLERANCE:g} 元才计升降。"
+        "低基数或一次性特别分红可能放大增速，未单独剔除特别分红。",
+    ]
+    return "\n".join(lines)
 
 
 def dividend_report_sections(result: dict) -> dict:
@@ -363,6 +441,7 @@ def dividend_report_sections(result: dict) -> dict:
 
     return {
         "source_md_name": "dividend_analysis.facts",
+        "growth_md": _growth_report(facts) if "growth" in dividend else "",
         "dividend_summary": {k: _md_format_value(v) for k, v in
                              _dividend_summary_rows(result, dividend["summary"])} if dividend.get("summary") else {},
         "operating_summary": {k: _md_format_value(v) for k, v in
@@ -480,6 +559,8 @@ def build_dividend_report(
         ]
     else:
         sec_dividend += ["*（逐年分红数据缺失）*", ""]
+
+    sec_dividend += ["### 分红成长质量", "", _growth_report(facts), ""]
 
     # 当年分红预估(年度分配尚未公告时)
     estimate = (facts.get("dividend_sustainability") or {}).get("estimate")

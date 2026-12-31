@@ -967,8 +967,9 @@ def test_compute_sustainability_shape():
     assert facts["window"]["years"] == ["2020", "2021", "2022", "2023", "2024"]
     assert facts["window"]["year_count"] == 5
     assert set(facts) == {"window", "dividend_sustainability", "operating_stability"}
+    assert set(facts["dividend_sustainability"]) == {"summary", "by_year", "estimate", "growth"}
+    assert set(facts["operating_stability"]) == {"summary", "by_year"}
     for theme in ("dividend_sustainability", "operating_stability"):
-        assert set(facts[theme]) <= {"summary", "by_year", "estimate"}
         assert len(facts[theme]["by_year"]) == 5
     assert facts["dividend_sustainability"]["estimate"] is None
 

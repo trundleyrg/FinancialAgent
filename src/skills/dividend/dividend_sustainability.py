@@ -38,6 +38,7 @@ from src.config import DIVIDEND_DPS_CUT_TOLERANCE
 
 from typing import Any, Dict, Iterable, List, Optional
 
+from src.skills.dividend.dividend_growth import compute_growth
 from src.skills.dividend.dividend_tools import (
     _fmt_split_qty,
     _sum_dividend_from_events,
@@ -235,28 +236,15 @@ def _apply_same_period_yoy(
     yoy[target_year] = (cur - base) / base * 100.0
 
 
-def _cagr(
-    series: Dict[str, Optional[float]],
-    years: List[str],
-    comparable: Optional[set] = None,
-) -> Optional[float]:
-    """首年 → 末年 CAGR(%)。
-
-    年数按**年份差**算(不是样本个数),两端任一缺失 / <= 0 → None。
-
-    Args:
-        comparable: 只用集合内的年份算(通常是「完整年度」集合)。
-            年中分析的窗口最后一年常是 H1 —— 拿它当末值算 CAGR 会得出
-            「营收 CAGR -6%」这种把半年数当全年数的假结论。
-            限定后 CAGR 只在完整年度之间算。
-    """
-    use = [y for y in years if comparable is None or y in comparable]
-    pts = [(int(y), _num(series.get(y))) for y in use]
-    pts = [(y, v) for y, v in pts if v is not None and v > 0]
-    if len(pts) < 2:
-        return None
-    (y0, v0), (y1, v1) = pts[0], pts[-1]
-    return comparable_growth(v1, v0, y1 - y0, compound=True)[0]
+def _cagr_summary(key, series, years):
+    """保留主表首末正值算法，同时记录实际使用的两个年报端点。"""
+    points = [y for y in years if (series.get(y) or 0) > 0]
+    rate, span = None, None
+    if len(points) >= 2:
+        start, end = points[0], points[-1]
+        rate, _ = comparable_growth(series[end], series[start], int(end) - int(start), compound=True)
+        span = [start, end]
+    return {f"{key}_cagr_pct": _r(rate), f"{key}_cagr_window": span}
 
 
 def _below(series: Dict[str, Optional[float]], years: List[str], threshold: float) -> List[str]:
@@ -723,9 +711,9 @@ def compute_dividend_sustainability(
         "dividend_years": len([y for y in years if has_dividend[y]]),
         "gap_years": gap_years,
         "consecutive_years_in_window": consecutive,
-        "dps_cagr_pct": _r(_cagr(dps_adjusted, years, fy_set)),
+        **_cagr_summary("dps", dps_adjusted, fy_years),
         "dps_cut_years": dps_cut_years,
-        "dividend_total_cagr_pct": _r(_cagr(dividend_total, years, fy_set)),
+        **_cagr_summary("dividend_total", dividend_total, fy_years),
         "dividend_source_by_year": dividend_source,
         "interim_dividend_years": interim_years,
         # 支付能力
@@ -941,12 +929,12 @@ def compute_operating_stability(
 
     summary = {
         # 盈利
-        "revenue_cagr_pct": _r(_cagr(revenue, years, fy_set)),
+        **_cagr_summary("revenue", revenue, fy_years),
         "revenue_negative_growth_years": _below_labeled(
             revenue_yoy, years, 0.0, summary_in,
         ),
         "revenue_yoy_std_pct": _r(_std(revenue_yoy.values())),
-        "net_profit_cagr_pct": _r(_cagr(net_profit, years, fy_set)),
+        **_cagr_summary("net_profit", net_profit, fy_years),
         "net_profit_negative_growth_years": _below_labeled(
             net_profit_yoy, years, 0.0, summary_in,
         ),
@@ -990,6 +978,47 @@ def compute_operating_stability(
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+def _growth_history(summary, events, shares):
+    """逐笔合计公告现金，缺少对应年末股本时不跨年借用股本。"""
+    annual = {}
+    factor = 1.0
+    for y in reversed(_full_years(summary, _years(summary))):
+        row = summary[y]
+        evs = events.get(y) or []
+        factor *= 1 + sum(
+            (_num(e.get("bonus_shares_per_10")) or 0) +
+            (_num(e.get("capitalized_shares_per_10")) or 0) for e in evs
+        ) / 10
+        count = _num(shares.get(y))
+        if not count or count <= 0:
+            count = None
+        cash = [e for e in evs if e.get("event_type") in _CASH_EVENT_TYPES]
+        payments, totals = [], []
+        for event in cash:
+            per10 = _num(event.get("cash_per_10_shares"))
+            amount = _num(event.get("cash_dividend_total"))
+            if per10 and per10 > 0:
+                payments.append(per10 / 10)
+            elif amount and amount > 0 and count:
+                payments.append(amount / count)
+            total = _sum_dividend_from_events([event], count)
+            if total:
+                totals.append(total)
+        # 仅有期中公告不能确认全年金额。解析出的零值也可能代表未提取到金额。
+        complete = any(e.get("dividend_kind") not in _INTERIM_KINDS for e in cash)
+        eps = _num(row.get("basic_eps"))
+        ocf = _num(row.get("net_cash_from_operations"))
+        capex = _num(row.get("cash_for_fixed_assets"))
+        annual[y] = {
+            "dps": sum(payments) / factor if complete and len(payments) == len(cash) else None,
+            "total": sum(totals) if complete and len(totals) == len(cash) else None,
+            "eps": eps / factor if eps is not None else None,
+            "fcfps": (ocf - capex) / count / factor
+            if count and ocf is not None and capex is not None else None,
+        }
+    return annual
+
+
 def compute_sustainability(
     multi_year_summary: Dict[str, Dict[str, Any]],
     events_by_year: Optional[Dict[str, List[Dict[str, Any]]]] = None,
@@ -997,6 +1026,9 @@ def compute_sustainability(
     debt_by_year: Optional[Dict[str, Dict[str, Any]]] = None,
     current_price: Optional[float] = None,
     same_period_prev: Optional[Dict[str, Any]] = None,
+    *,
+    growth_summary: Optional[Dict[str, Dict[str, Any]]] = None,
+    growth_shares: Optional[Dict[int, float]] = None,
 ) -> Dict[str, Any]:
     """两个主题一起算,返回 ``{window, dividend_sustainability, operating_stability}``。
 
@@ -1007,6 +1039,8 @@ def compute_sustainability(
     Args:
         current_price: 当前股价(元/股),用于算「当年分红预估」的股息率。
             不给则不产出预估。
+        growth_summary: 含基本每股收益和额外历史年报，仅用于分红成长比较。
+        growth_shares: 实际披露的年末股本，不使用相邻年份补值。
         same_period_prev: 「上一年**同报告期**」的数据
             ({"year": "2025", "period": "H1", "operating_revenue": ..., "net_profit": ...}),
             用于给分析年(不完整期间)算**同报告期同比**。
@@ -1015,6 +1049,20 @@ def compute_sustainability(
     years = _years(summary_in)
     period_by_year = {y: _period_of(summary_in, y) for y in years}
     fy_years = [y for y in years if period_by_year[y] in FULL_YEAR_PERIODS]
+    dividend = compute_dividend_sustainability(
+        multi_year_summary, events_by_year, shares_by_year, debt_by_year,
+        current_price=current_price,
+    )
+    growth_data = dict(summary_in)
+    for y, row in (growth_summary or {}).items():
+        growth_data[y] = {**growth_data.get(y, {}), **row}
+    exact_shares = growth_shares if growth_shares is not None else shares_by_year
+    history = _growth_history(
+        growth_data,
+        {str(k): v for k, v in (events_by_year or {}).items()},
+        {str(k): v for k, v in (exact_shares or {}).items()},
+    )
+    dividend["growth"] = compute_growth(history, fy_years)
     return {
         "window": {
             "years": years,
@@ -1026,10 +1074,7 @@ def compute_sustainability(
                 y for y in years if y not in set(fy_years)
             ],
         },
-        "dividend_sustainability": compute_dividend_sustainability(
-            multi_year_summary, events_by_year, shares_by_year, debt_by_year,
-            current_price=current_price,
-        ),
+        "dividend_sustainability": dividend,
         "operating_stability": compute_operating_stability(
             multi_year_summary, debt_by_year,
             same_period_prev=same_period_prev,
