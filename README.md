@@ -41,7 +41,7 @@ FinancialAgent/
 ├── src/
 │   ├── graph/               # LangGraph 编排层
 │   │   ├── state.py         # FinancialState (TypedDict)
-│   │   ├── graph.py         # 主图构建 + FinancialAgentsGraph
+│   │   ├── graph.py         # 统一工作流构建 + FinancialAgentsGraph
 │   │   ├── coordinator_nodes.py  # 协调器节点（含 fetch_capital_changes）
 │   │   ├── optional_analysis.py  # 可选财报分析
 │   │   ├── nodes.py         # 图节点元数据定义
@@ -88,6 +88,7 @@ FinancialAgent/
 │   │       ├── reports.py    # ReportRepository
 │   │       ├── statements.py # StatementRepository + _STATEMENT_REGISTRY
 │   │       ├── metrics.py    # MetricRepository
+│   │       ├── calculation_cache.py    # 中间指标缓存
 │   │       ├── share_structure.py    # ShareStructureRepository
 │   │       ├── capital_change_events.py # CapitalChangeEventRepository
 │   │       └── stock_records.py        # 分析结果、行情及公司资料查询
@@ -147,6 +148,7 @@ python main.py batch <file>                 # 批量（每行 code year）
 ```
 
 无参数时显示帮助。分析命令省略年份时，根据当前日期和库内已有报告确定分析期。
+`analyze` 和 `cyclical` 分别直跑红利与周期 Skill。`run` 入库后执行红利分析。综合分析通过下文的 LangGraph Python 入口调用。
 两类分析共用 `src/config.py` 的趋势窗口，默认七年，可用 `DIVIDEND_TREND_YEARS` 调整。
 
 ## Skill 体系
@@ -157,7 +159,7 @@ YAML frontmatter）与同名前缀的 Python 模块：
 | skill | 关注点 | 输出 |
 | --- | --- | --- |
 | `cyclical` | 公司经营什么 → 周期定位 → 分部盈利 → 产能/存货/CAPEX → PB/CAPE 估值 | 独立 markdown 报告 |
-| `dividend` | 分红持续性 + 经营稳定性（**不做个股评分/评级**） | markdown 报告 + 趋势图/CSV |
+| `dividend` | 分红持续性、分红成长质量与经营稳定性 | markdown 报告 + 趋势图/CSV |
 | `earnings` | 盈利质量、现金转化和营运资本 | `earnings_quality_analysis` |
 | `growth` | 同期增长、单季与累计、分部贡献 | `growth_analysis` |
 | `capital` | 年度资金来源与用途、公告分红和回购 | `capital_analysis`（仅 FY） |
@@ -169,12 +171,20 @@ frontmatter 的 `name` 与目录名一致；图节点统一通过 `src.skills.ru
 调用。**skill 包内所有文件名都带 skill 名前缀**（`dividend_skill.py` / `dividend_tools.py` …），
 避免不同 skill 出现同名 `skill.py` / `tools.py`。
 
-### 按需补充财报分析
+### 综合分析工作流
 
-`FinancialAgentsGraph.propagate()` 和 `compile_graph(llm)` 共用同一张 LangGraph，两种方式均支持
-`optional_skills`，默认关闭。前者使用已入库报表，后者默认先做数据准备。
-两种方式默认执行周期和基本面分析，有上一财年现金分红记录时加跑红利分析。
-详见 [LangGraph 架构](docs/langgraph.md)。
+| Python 入口 | 数据准备 |
+| --- | --- |
+| `FinancialAgentsGraph(llm).propagate(...)` | 使用现有财务数据，保留股票类型分类供报告使用 |
+| `compile_graph(llm).invoke(state)` | 检查历史数据、拉取股本变动事件，按需解析 PDF 并入库 |
+
+两个入口共用一张 LangGraph。周期和基本面分析默认并行执行。系统按股票代码查询
+`report_year - 1` 的现金分红，有记录时并行加跑红利分析。例如，分析 2026 年三季报时检查
+归属 2025 财年的派息，含现金派息的送转组合也符合条件。
+
+主分析汇合后，`optional_skills` 按需启用盈利质量、成长质量、资本配置，默认关闭。
+三项按这个顺序执行，共享本轮财报查询结果，最后由 `summary` 汇总。详见
+[LangGraph 架构](docs/langgraph.md)。
 
 ```python
 from src.graph import FinancialAgentsGraph
@@ -194,6 +204,7 @@ state = FinancialAgentsGraph(llm).propagate(
 ### 分红与估值口径
 
 - 分红按利润归属年记录，事件标识由股票代码、事件日期、事件类型和分配性质组成。公告提供现金分红总额时优先使用该金额。查询成功但没有分红记录时，分红指标留空。只有事件源不可用时才使用现金流量表的相关字段作带来源标记的估算。
+- 分红报告在原有逐年表后增设「分红成长质量」。固定展示主窗口及近 3、5、10 年的每股分红、基本每股收益、每股自由现金流与分红总额 CAGR，并标注起止年和间隔年数。固定期限缺少可比端点时显示 `N/A`。指标释义、增长稳定性和质量判断由代码与报告模板生成。
 - 分红率达到或超过 100% 时，同时检查经营现金流和自由现金流的覆盖倍数。自由现金流缺少资本开支输入时留空。
 - 周期股分析会读取主营构成历史。CAPE 需要调用方提供价格指数及基准年，重置成本估值需要独立的重置成本估算。有足够完整年报时可提供名义周期市盈率。
 - 汇总分析可通过 `FinancialAgentsGraph.propagate(..., valuation_scenarios=...)` 接收基准和悲观情景。传入同一预测期的 `base_eps`、`base_pe`、`downside_eps`、`downside_pe`，可附 `source`。基准价和悲观价分别由预测 EPS 乘以对应 PE。只有悲观价低于当前收盘价且基准价高于当前收盘价时才计算收益风险比，缺少有效输入时会说明原因。
@@ -271,6 +282,15 @@ rows = repo.get_multi_year_statement(
 `src/tools/pdf_db_comparator.py` / `script/verify_parent_company.py` 全部改走 repository。
 
 新增报表的扩展步骤详见 [`docs/添加新报表指南.md`](docs/添加新报表指南.md)。
+
+### 中间指标缓存
+
+DuckDB 和 PostgreSQL 初始化时都会创建 `calculation_cache`。目前红利 Skill 使用它缓存分红成长、
+分红持续性和经营稳定性的计算结果，最终 Skill 输出由 `skill_analysis_results` 保存。
+
+缓存按股票、报告年度、报告期、分析窗口和计算项定位。复用前仍读取源数据，并校验输入摘要和公式版本。
+更新财报、公告或股本等输入会使相关计算重新执行，结果覆盖同一条缓存记录。股价变化只影响含股息率预估的分红持续性。
+缓存异常时直接计算。
 
 ## ⚠️ DuckDB 单写者锁
 
