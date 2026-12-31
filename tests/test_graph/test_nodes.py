@@ -1,6 +1,7 @@
 import pytest
 
 from src import skills
+from src.db.db_connector import DatabaseConnector
 from src.graph import graph
 from src.graph.nodes import get_all_nodes
 
@@ -45,4 +46,43 @@ def test_same_graph_routes_preparation_and_direct_analysis(monkeypatch, has_data
     visited.clear()
     result = compiled.invoke({"company_name": "样本", "analysis_only": True})
     assert result["status"] == "completed"
-    assert visited == ["classify", "dividend", "summary"]
+    assert visited[0] == "classify" and visited[-1] == "summary"
+    assert set(visited[1:-1]) == {"cyclical", "fundamental"}
+
+
+@pytest.mark.parametrize("analysis_only", [False, True])
+def test_only_previous_fiscal_year_cash_dividend_triggers_analysis(monkeypatch, analysis_only):
+    calls = []
+
+    def run_skill(name, state, llm):
+        calls.append(name)
+        return {"summary": {"ok": True}} if name == "summary" else {name + "_analysis": {"ok": True}}
+
+    monkeypatch.setattr(skills, "run_skill", run_skill)
+    monkeypatch.setattr(graph, "create_check_data_availability_node",
+                        lambda: lambda _: {"data_availability": {"has_data": True}})
+    monkeypatch.setattr(graph, "fetch_capital_changes_node", lambda _: {})
+    compiled = graph.compile_graph(None)
+    state = {"company_name": "样本", "stock_code": "000001", "report_year": 2026,
+             "report_period": "Q3", "analysis_only": analysis_only, "stock_types": ["dividend"]}
+
+    with DatabaseConnector("duckdb", ":memory:") as db:
+        db.create_tables()
+        monkeypatch.setattr(graph, "get_db", lambda: db)
+
+        def add_event(year, day, event_type, **values):
+            db.insert_record("capital_change_events", company_name="样本", stock_code="000001",
+                             report_year=year, report_period="FY", event_type=event_type,
+                             dividend_kind="annual", event_date=day, source="test", **values)
+
+        add_event(2024, "2025-05-01", "cash_dividend", cash_per_10_shares=2)
+        add_event(2025, "2026-05-01", "capitalized_share", capitalized_shares_per_10=2)
+        add_event(2026, "2026-10-01", "cash_dividend", cash_per_10_shares=2)
+        compiled.invoke(state)
+        assert set(calls) == {"cyclical", "fundamental", "summary"}
+
+        calls.clear()
+        add_event(2025, "2026-06-01", "combination", cash_dividend_total=100)
+        compiled.invoke(state)
+        assert set(calls[:-1]) == {"cyclical", "fundamental", "dividend"}
+        assert calls[-1] == "summary"

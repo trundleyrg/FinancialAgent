@@ -5,6 +5,8 @@ import logging
 
 from langgraph.graph import StateGraph, START, END
 
+from src.db.db_connector import get_db
+from src.db.repository import CapitalChangeEventRepository
 from src.graph.state import FinancialState, OPTIONAL_OUTPUTS, ValuationScenarios
 from src.graph.coordinator_nodes import (
     create_check_data_availability_node,
@@ -62,10 +64,20 @@ ANALYSIS_NODES = {
 
 
 def _select_analysis(state: FinancialState) -> list[str]:
-    if not state.get("analysis_only"):
-        return ["cyclical", "fundamental"]
-    types = state.get("stock_types") or []
-    return [name for name in ANALYSIS_NODES if name in types] or ["fundamental"]
+    """周期和基本面默认执行，上一财年的现金分红触发红利分析。"""
+    selected = ["cyclical", "fundamental"]
+    stock_code = state.get("stock_code")
+    report_year = state.get("report_year")
+    if not stock_code or not report_year:
+        return selected
+
+    dividend_year = report_year - 1
+    try:
+        if CapitalChangeEventRepository(get_db()).has_cash_dividend(stock_code, dividend_year):
+            selected.append("dividend")
+    except Exception:
+        logger.exception("无法检查 %s 的 %s 年度现金分红", stock_code, dividend_year)
+    return selected
 
 
 def _entry_route(state: FinancialState) -> str:

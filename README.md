@@ -172,8 +172,9 @@ frontmatter 的 `name` 与目录名一致；图节点统一通过 `src.skills.ru
 ### 按需补充财报分析
 
 `FinancialAgentsGraph.propagate()` 和 `compile_graph(llm)` 共用同一张 LangGraph，两种方式均支持
-`optional_skills`，默认关闭。前者使用已入库报表并按股票类型分派，后者默认先做数据准备，
-然后运行周期和基本面分析。详见 [LangGraph 架构](docs/langgraph.md)。
+`optional_skills`，默认关闭。前者使用已入库报表，后者默认先做数据准备。
+两种方式默认执行周期和基本面分析，有上一财年现金分红记录时加跑红利分析。
+详见 [LangGraph 架构](docs/langgraph.md)。
 
 ```python
 from src.graph import FinancialAgentsGraph

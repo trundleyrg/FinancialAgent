@@ -9,6 +9,9 @@ from src.graph import graph
 @pytest.mark.parametrize("failed", [1, 2, 3])
 def test_parallel_errors_are_preserved(monkeypatch, coordinator, failed):
     branches = ["cyclical", "fundamental"] if coordinator else ["cyclical", "dividend", "fundamental"]
+    monkeypatch.setattr(graph, "get_db", lambda: None)
+    monkeypatch.setattr(graph.CapitalChangeEventRepository, "has_cash_dividend",
+                        lambda *_: not coordinator)
     failures = set(branches[:failed])
     calls = []
     real = skills.run_skill
@@ -26,7 +29,7 @@ def test_parallel_errors_are_preserved(monkeypatch, coordinator, failed):
     monkeypatch.setattr(skills, "run_skill", run)
     monkeypatch.setattr("src.skills.summary.summary_skill.save_skill_result", lambda *a, **kw: None)
     llm = RunnableLambda(lambda _: '{"combined_rating":"HOLD"}')
-    state = {"company_name": "样本", "report_year": 2025, "report_period": "FY"}
+    state = {"company_name": "样本", "stock_code": "000001", "report_year": 2025, "report_period": "FY"}
     if coordinator:
         monkeypatch.setattr(graph, "create_check_data_availability_node",
                             lambda: lambda _: {"data_availability": {"has_data": True}})

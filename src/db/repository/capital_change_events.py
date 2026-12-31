@@ -14,7 +14,8 @@ class CapitalChangeEventRepository(BaseRepository):
         row = self.connector.sql.execute(
             """SELECT COUNT(*) FROM capital_change_events
                WHERE stock_code = ? AND report_year = ? AND report_period = ?
-               AND event_type = 'cash_dividend' AND (cash_per_10_shares > 0 OR cash_dividend_total > 0)""",
+               AND event_type IN ('cash_dividend', 'combination')
+                 AND (cash_per_10_shares > 0 OR cash_dividend_total > 0)""",
             [code, year, "FY"],
         ).fetchone()
         return bool(row and row[0] > 0)

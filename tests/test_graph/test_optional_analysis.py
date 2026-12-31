@@ -66,7 +66,7 @@ def test_optional_workflows(sample, monkeypatch, enabled, coordinator):
         agent = FinancialAgentsGraph(llm, debug=enabled)
         agent.propagate(**sample, business_scope="煤炭 银行")
         result = agent.get_result()
-        assert "cyclical" in calls and "dividend" in calls
+        assert "cyclical" in calls and "fundamental" in calls
     assert calls.count("summary") == len(prompts) == 1
     summary = result["summary"]
     report = Path(summary["report_path"]).read_text(encoding="utf-8")

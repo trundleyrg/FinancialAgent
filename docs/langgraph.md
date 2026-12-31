@@ -115,7 +115,7 @@ intent_classification_node(state) -> FinancialState
 ```
 
 根据公司经营范围和名称，使用 `src/tools/stock_type_config.py` 的关键词匹配判断
-股票类型（多选）：`cyclical` / `dividend` / `growth` / `value` / `defensive` / `fundamental`。
+股票类型（多选）：`cyclical` / `dividend` / `growth` / `value` / `defensive` / `fundamental`。分类结果供报告引用。
 
 ## 3. 统一工作流
 
@@ -131,9 +131,9 @@ flowchart TD
     extract --> save[save_to_database]
     save --> dispatch
     classify --> dispatch
-    dispatch -->|选择分支| cyclical[analysis_cyclical]
-    dispatch -->|选择分支| dividend[analysis_dividend]
-    dispatch -->|选择分支| fundamental[analysis_fundamental]
+    dispatch -->|默认| cyclical[analysis_cyclical]
+    dispatch -->|上一财年有现金分红| dividend[analysis_dividend]
+    dispatch -->|默认| fundamental[analysis_fundamental]
     cyclical --> optional[optional_analysis]
     dividend --> optional
     fundamental --> optional
@@ -145,12 +145,17 @@ flowchart TD
 
 ## 4. 路由与结果汇总
 
-| 输入 | 财报数据准备 | 主分析选择 |
+| 输入 | 财报数据准备 |
 |---|---|---|
-| 默认调用 `compile_graph(llm).invoke(state)` | 检查历史数据、刷新股本变动事件，按需解析 PDF 并入库 | 周期与基本面并行 |
-| `analysis_only=True`，由 `FinancialAgentsGraph.propagate()` 自动设置 | 直接使用现有数据 | 按公司名称和经营范围的关键词匹配并行分派，未匹配时执行基本面 |
+| 默认调用 `compile_graph(llm).invoke(state)` | 检查历史数据、刷新股本变动事件，按需解析 PDF 并入库 |
+| `analysis_only=True`，由 `FinancialAgentsGraph.propagate()` 自动设置 | 直接使用现有数据 |
 
-两种方式均在此次选中的主分析汇合后进入 `optional_analysis`，根据 `optional_skills`
+两种方式都执行周期和基本面分析。红利分析按股票代码查询 `report_year - 1` 的现金分红。
+例如，分析 2026 年三季报时检查归属 2025 财年的派息，公告可以发布于 2026 年。
+现金派息和含现金派息的送转组合均可触发。缺少股票代码、报告年份或可核实记录时，
+继续执行默认分析。查询失败会记录日志。
+
+此次选中的主分析汇合后进入 `optional_analysis`，根据 `optional_skills`
 依次运行盈利质量、成长质量和资本配置，三项共享本轮的财报查询缓存。
 最后由 `run_summary` 汇总已有结果。单项失败记录在 `analysis_errors` 或
 `optional_skill_errors`。部分成功时状态为 `partial`，全部失败时状态为 `error`。
