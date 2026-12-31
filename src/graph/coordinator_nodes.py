@@ -12,8 +12,9 @@ from src.config import DEFAULT_AVAILABILITY_YEARS
 from src.graph.state import FinancialState
 from src.tools.stock_type_config import classify_by_keywords
 from src.tools.db_tools import check_company_data_availability
-from src.tools.chapter_extractor import PDFChapterExtractor
-from src.db.db_connector import get_db, save_tables_to_db
+from dataclasses import asdict
+from src.tools.report_ingestion import extract_report, persist_report
+from src.db.db_connector import get_db
 from src.db.table_models import TableWithHeader
 from src.db import CapitalChangeEventRepository, ReportKey
 from src.tools.capital_change_fetcher import fetch_capital_change_events
@@ -105,28 +106,9 @@ def create_parse_pdf_node() -> Callable:
         logger.info(f"开始解析 PDF: {pdf_path}")
 
         try:
-            extractor = PDFChapterExtractor(pdf_path)
-            try:
-                # 提取公司信息
-                company_name, company_short_name, stock_code, report_year, report_period = (
-                    extractor.get_company_info()
-                )
-                # 提取所有章节内容
-                raw_content = extractor.extract_all_chapters()
-            finally:
-                extractor.close()
-
-            logger.info(f"PDF 解析完成: {company_name} ({stock_code}) {report_year} {report_period}")
-
-            return {
-                "raw_markdown": str(raw_content),
-                "company_name": company_name,
-                "company_short_name": company_short_name,
-                "stock_code": stock_code,
-                "report_year": report_year,
-                "report_period": report_period,
-                "status": "processing"
-            }
+            info, tables = extract_report(pdf_path, chapters=True)
+            return {**info, "parsed_tables": {name: asdict(table) for name, table in tables.items()},
+                    "status": "processing"}
 
         except Exception as e:
             logger.error(f"PDF 解析失败: {e}")
@@ -164,30 +146,17 @@ def create_extract_financial_data_node() -> Callable:
         logger.info("开始提取财务数据")
 
         try:
-            extractor = PDFChapterExtractor(pdf_path)
-            try:
-                # 提取主要财务报表
-                main_tables = extractor.extract_main_tables()
-            finally:
-                extractor.close()
-
-            # 将 TableWithHeader 转换为字典列表
-            structured_data = []
-            for table_name, table in main_tables.items():
-                structured_data.append({
-                    "table_name": table_name,
-                    "table_data": table.table_data,
-                    "header_text": table.header_text,
-                    "page_start_num": table.page_start_num,
-                    "page_end_num": table.page_end_num,
-                    "unit": table.unit,
-                    "currency": table.currency
-                })
+            tables = state.get("parsed_tables")
+            if not tables:
+                _, extracted = extract_report(pdf_path)
+                tables = {name: asdict(table) for name, table in extracted.items()}
+            structured_data = [{"table_name": name, **table} for name, table in tables.items()]
 
             logger.info(f"财务数据提取完成，共 {len(structured_data)} 个表格")
 
             return {
                 "structured_data": structured_data,
+                "parsed_tables": {},
                 "status": "processing"
             }
 
@@ -216,8 +185,6 @@ def create_save_to_database_node() -> Callable:
         将提取的财务数据保存到数据库
         """
         company_name = state.get("company_name")
-        company_short_name = state.get("company_short_name")
-        stock_code = state.get("stock_code")
         report_year = state.get("report_year")
         report_period = state.get("report_period")
         structured_data = state.get("structured_data", [])
@@ -249,17 +216,7 @@ def create_save_to_database_node() -> Callable:
                         currency=table_info.get("currency", ""),
                     )
 
-            saved_ids = save_tables_to_db(
-                main_tables=main_tables,
-                company_name=company_name,
-                pdf_path=pdf_path or "",
-                company_short_name=company_short_name or company_name,
-                company_code=stock_code or "",
-                report_year=report_year,
-                report_period=report_period or "FY",
-                stock_code=stock_code or "",
-                db_connector=db,
-            )
+            saved_ids = persist_report(pdf_path or "", state, main_tables, db)
             report_id = saved_ids.get("financial_reports")
 
             logger.info(f"数据保存完成，报告 ID: {report_id}, 表格数: {len(saved_ids)}")

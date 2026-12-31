@@ -36,9 +36,9 @@ from pathlib import Path
 import pandas as pd
 
 from src.config import DEFAULT_TREND_YEARS, RUN_DATA_DIR
-from src.db.db_connector import get_db, save_tables_to_db
+from src.db.db_connector import get_db
 from src.skills.dividend.dividend_skill import run as run_dividend_skill
-from src.tools.chapter_extractor import PDFChapterExtractor
+from src.tools.report_ingestion import extract_report, persist_report, save_periodic_kpi as save_periodic_kpi
 from src.tools.report_period import select_analysis_period
 from src.tools.download_cninfo_reports import CNInfoReportDownloader
 from src.utils.llm_client import AIClient
@@ -150,64 +150,19 @@ def download_periodic_reports(
     return pdfs
 
 
-def parse_pdf_to_db(pdf_path: Path) -> dict[str, int]:
-    """Step 2 + 3:解析 PDF,主要表格写入 DuckDB。
-
-    Returns:
-        {table_name: id} — 已保存到 DB 的记录 id 映射(合并资产负债表/利润表等)。
-    """
-    main_logger.info("=" * 70)
+def parse_pdf_to_db(pdf_path: Path, *, export_excel: bool = True) -> dict:
+    """解析并保存报表和季报 KPI，按需导出供人工检查的 Excel。"""
     main_logger.info("Step 2+3 / Parse PDF → DuckDB: %s", pdf_path.name)
-    main_logger.info("=" * 70)
-
-    db = get_db()
-    db.create_tables()
-
-    extractor = PDFChapterExtractor(str(pdf_path))
-    try:
-        company_name, company_short_name, company_code, report_year, report_period = (
-            extractor.get_company_info()
-        )
-        main_logger.info(
-            "公司: %s(%s), 报告期: %s %s",
-            company_name, company_code, report_year, report_period,
-        )
-
-        main_tables = extractor.extract_main_tables()
-
-        # 保存到 Excel(便于人工检查，带上 report_period 避免多期次互相覆盖)
-        excel_base = str(RUN_DATA_DIR / "excel" / f"{company_short_name}_{report_year}_{report_period}")
-        os.makedirs(excel_base, exist_ok=True)
-        for table_name, table_obj in main_tables.items():
-            # 防御性:fallback 偶发返非 TableWithHeader 类型(如 600285 2020 PDF 的"股份变动情况")
-            if not hasattr(table_obj, "table_data") or not table_obj.table_data:
-                continue
-            safe = table_name.replace("/", "_").replace("\\", "_").replace(":", "_")
-            df = pd.DataFrame(table_obj.table_data)
-            df.to_excel(os.path.join(excel_base, f"{safe}.xlsx"), index=False, header=False)
-
-        # 写入 DB
-        saved_ids = save_tables_to_db(
-            main_tables=main_tables,
-            company_name=company_name,
-            pdf_path=str(pdf_path),
-            company_short_name=company_short_name,
-            company_code=company_code,
-            report_year=report_year,
-            report_period=report_period,
-            stock_code=company_code,
-            db_connector=db,
-        )
-        main_logger.info("入库完成,保存记录: %s", saved_ids)
-        return {
-            **saved_ids,
-            "company_name": company_name,
-            "stock_code": company_code,
-            "report_year": report_year,
-            "report_period": report_period,
-        }
-    finally:
-        extractor.close()
+    info, tables = extract_report(pdf_path)
+    saved_ids = persist_report(pdf_path, info, tables, get_db())
+    if export_excel:
+        folder = RUN_DATA_DIR / "excel" / f"{info['company_short_name']}_{info['report_year']}_{info['report_period']}"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, table in tables.items():
+            safe = re.sub(r"[/\\:]", "_", name)
+            pd.DataFrame(table.table_data).to_excel(folder / f"{safe}.xlsx", index=False, header=False)
+    main_logger.info("入库完成,保存记录: %s", saved_ids)
+    return {**saved_ids, **info}
 
 
 def resolve_analysis_period(
@@ -495,45 +450,10 @@ def quarterly_pipeline(
     pdfs = download_periodic_reports(stock_code, years, periods)
     for pdf_path in pdfs:
         try:
-            info = parse_pdf_to_db(pdf_path)
-            save_periodic_kpi(pdf_path, info)
+            parse_pdf_to_db(pdf_path)
         except Exception as exc:
             main_logger.error("解析/入库失败(%s): %s", pdf_path.name, exc)
 
-
-def save_periodic_kpi(pdf_path: Path, parsed: dict) -> None:
-    """从季报 PDF 抽「主要会计数据和财务指标」并入库。
-
-    KPI 抽取失败不阻断三表入库 —— 三表才是主数据。
-    """
-    try:
-        from src.db.db_connector import save_quarterly_metrics
-        from src.tools.quarterly_metrics_extractor import QuarterlyMetricsExtractor
-
-        ex = QuarterlyMetricsExtractor(str(pdf_path))
-        try:
-            data = ex.extract()
-        finally:
-            ex.close()
-        if not data:
-            return
-        db = get_db()
-        saved = save_quarterly_metrics(
-            metrics_by_scope=data,
-            company_name=parsed.get("company_name", ""),
-            stock_code=parsed.get("stock_code", ""),
-            report_year=parsed.get("report_year", 0),
-            report_period=parsed.get("report_period", "FY"),
-            db_connector=db,
-        )
-        main_logger.info("KPI 入库完成(%s): %s", pdf_path.name, saved)
-    except Exception as exc:
-        main_logger.warning("KPI 抽取/入库失败(不阻断):%s", exc)
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# 命令分派
-# ──────────────────────────────────────────────────────────────────────────────
 
 def main():
     if len(sys.argv) < 3:

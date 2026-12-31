@@ -51,6 +51,7 @@ class FinancialState(TypedDict):
     raw_markdown: Optional[str]
 
     # 结构化后的财务数据（例如提取出的资产负债表 JSON）
+    parsed_tables: NotRequired[Dict[str, dict]]
     structured_data: Annotated[List[dict], add]
 
     # ========== 公司信息（从 PDF 提取） ==========

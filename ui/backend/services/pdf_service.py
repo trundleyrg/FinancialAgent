@@ -11,8 +11,8 @@ import threading
 import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent.parent))
 
-from src.tools.chapter_extractor import PDFChapterExtractor
-from src.db.db_connector import get_db, save_tables_to_db
+from src.tools.report_ingestion import extract_report, persist_report
+from src.db.db_connector import get_db
 from src.utils.logger import ui_logger
 
 
@@ -73,64 +73,22 @@ class PDFService:
 
         return file_path
 
-    def process_pdf(self, pdf_path: str) -> Tuple[bool, str, Optional[Dict], List[Dict], Dict, List[str]]:
+    def process_pdf(self, pdf_path: str, *, export_excel: bool = True) -> Tuple[bool, str, Optional[Dict], List[Dict], Dict, List[str]]:
         """
         处理PDF文件，提取财务报表并保存到数据库
 
         Returns:
             Tuple: (success, message, company_info, tables, saved_ids, download_urls)
         """
-        extractor = None
 
         try:
             filename = os.path.basename(pdf_path)
             ui_logger.info(f"开始处理PDF文件: {filename}")
 
-            # 创建临时目录
-            self.temp_dir = self._create_temp_dir()
-
-            # 初始化数据库
-            db = get_db(database_type=self.db_type)
-            db.create_tables()
-
-            # 创建PDFChapterExtractor实例
-            extractor = PDFChapterExtractor(pdf_path)
-
-            # 提取公司信息
-            company_name, company_short_name, company_code, report_year, report_period = extractor.get_company_info()
-
-            ui_logger.info(f"公司信息: {company_name}, 代码: {company_code}, 年份: {report_year}, 期间: {report_period}")
-
-            # 提取主要财务报表
-            main_tables = extractor.extract_main_tables()
-
-            # 过滤出有数据的表格
-            valid_tables = {name: table for name, table in main_tables.items() if table is not None}
-
-            if not valid_tables:
-                return False, f"未在 {filename} 中找到主要财务报表", None, [], {}, []
-
-            # 保存表格数据到数据库
-            saved_ids = save_tables_to_db(
-                main_tables=main_tables,
-                company_name=company_name,
-                pdf_path=pdf_path,
-                company_short_name=company_short_name,
-                company_code=company_code,
-                report_year=report_year,
-                report_period=report_period,
-                stock_code=company_code,
-                db_connector=db
-            )
-
-            # 准备公司信息
-            company_info = {
-                "company_name": company_name,
-                "company_short_name": company_short_name,
-                "stock_code": company_code,
-                "report_year": report_year,
-                "report_period": report_period if report_period else "FY"
-            }
+            company_info, valid_tables = extract_report(pdf_path)
+            saved_ids = persist_report(pdf_path, company_info, valid_tables, get_db(database_type=self.db_type))
+            if export_excel:
+                self.temp_dir = self._create_temp_dir()
 
             # 准备表格列表和下载链接
             table_list = []
@@ -147,10 +105,12 @@ class PDFService:
                     "col_count": len(table_obj.table_data[0]) if table_obj.table_data else 0,
                     "page_range": f"{table_obj.page_start_num + 1}-{table_obj.page_end_num + 1}",
                     "unit": table_obj.unit,
-                    "column_units": table_obj.column_units
+                    "column_units": getattr(table_obj, "column_units", {})
                 })
 
                 # 保存Excel文件
+                if not export_excel:
+                    continue
                 excel_path = self._save_table_to_excel(table_name, table_obj.table_data, self.temp_dir)
                 download_urls.append(f"/api/files/{excel_path.name}")
 
@@ -165,9 +125,6 @@ class PDFService:
             ui_logger.error(error_msg)
             return False, error_msg, None, [], {}, []
 
-        finally:
-            if extractor:
-                extractor.close()
 
     @classmethod
     def cleanup_temp_dirs(cls, max_age_hours: int = 24):

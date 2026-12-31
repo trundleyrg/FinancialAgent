@@ -94,21 +94,17 @@ def test_quarterly_pipeline_also_saves_kpi(tmp_path, monkeypatch):
     monkeypatch.setattr(
         main, "download_periodic_reports", lambda code, years, periods: [pdf]
     )
-    monkeypatch.setattr(
-        main,
-        "parse_pdf_to_db",
-        lambda p: {
-            "company_name": "羚锐制药",
-            "stock_code": "600285",
-            "report_year": 2025,
-            "report_period": "Q1",
-        },
-    )
-    monkeypatch.setattr(
-        main,
-        "save_periodic_kpi",
-        lambda p, info: kpi_calls.append((p.name, info["report_period"])),
-    )
+    from unittest.mock import MagicMock
+    from src.tools import report_ingestion
+
+    info = {"company_name": "羚锐制药", "company_short_name": "羚锐制药", "stock_code": "600285",
+            "report_year": 2025, "report_period": "Q1"}
+    table = MagicMock(table_data=[["营业收入", "100"]])
+    monkeypatch.setattr(main, "extract_report", lambda p: (info, {"利润表": table}))
+    monkeypatch.setattr(main, "get_db", MagicMock())
+    monkeypatch.setattr(report_ingestion, "save_tables_to_db", lambda **kw: {})
+    monkeypatch.setattr(report_ingestion, "save_periodic_kpi",
+                        lambda p, info, db: kpi_calls.append((p.name, info["report_period"])))
 
     main.quarterly_pipeline("600285", [2025], periods=("Q1",))
     assert kpi_calls == [("羚锐制药_600285_2025Q1.pdf", "Q1")]
