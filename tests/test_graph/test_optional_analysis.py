@@ -119,3 +119,34 @@ def test_conflicting_sources_are_not_counted_as_independent_evidence(sample):
     rows = collect_evidence(sample)["records"]
     cash = [r for r in rows if r["field"] == "net_cash_from_operations"]
     assert len(cash) == 1 and cash[0]["value"] is None and cash[0]["status"] == "来源冲突"
+
+
+def test_bulk_reads_shared_only_within_this_run(sample, monkeypatch):
+    from collections import Counter
+    from src.db import ReportKey, StatementRepository
+
+    db = earnings_skill.get_db()
+    counts = Counter()
+    original = db.filter_records
+
+    def count(table, **kw):
+        counts[table] += 1
+        return original(table, **kw)
+
+    monkeypatch.setattr(db, "filter_records", count)
+    sample.update(optional_skills=["earnings", "growth", "capital"])
+    income = "consolidated_income_statement"
+    for expected in (1, 2):
+        result = run_optional_analysis(sample)
+        assert not result["optional_skill_errors"]
+        for table in (income, "consolidated_balance_sheet", "consolidated_cash_flow_statement"):
+            assert counts[table] == expected
+
+    repo = StatementRepository(db, task_cache={})
+    key = ReportKey(stock_code="000001", period="FY")
+    rows = repo.get_multi_year_statement(key, income, 2023, 2023)
+    assert list(rows) == [2023]
+    rows[2023]["net_profit"] = 99
+    assert repo.get_multi_year_statement(key, income, 2023, 2024)[2023]["net_profit"] == -5
+    for other in (ReportKey(stock_code="000002", period="FY"), ReportKey(stock_code="000001", period="H1")):
+        assert not repo.get_multi_year_statement(other, income, 2023, 2024)

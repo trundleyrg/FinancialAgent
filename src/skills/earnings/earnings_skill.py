@@ -16,6 +16,7 @@ DESCRIPTION = read_skill_description(Path(__file__).with_name("SKILL.md"))
 
 def run(
     state: FinancialState, llm: Any = None, *, trend_years: int = DEFAULT_TREND_YEARS,
+    statement_cache: dict | None = None,
 ) -> dict[str, Any]:
     """只读合并报表，返回可追溯的盈利质量指标。"""
     code = state.get("stock_code")
@@ -25,25 +26,24 @@ def run(
     if not (code or company) or not year or period not in PERIOD_MONTHS or trend_years < 1:
         return {"earnings_quality_analysis": None, "error_msg": "请提供公司、有效报告期及正数趋势窗口"}
 
-    statements = StatementRepository(get_db())
+    statements = StatementRepository(get_db(), task_cache=statement_cache)
     key = ReportKey(
         stock_code=normalize_stock_code(code) if code else None, company_name=company, period=period,
     )
     start = year - trend_years + 1
     reports = {}
-    for table in (BALANCE, INCOME, CASH):
+    for table in (INCOME, CASH):
         for report_year, row in statements.get_multi_year_statement(key, table, start, year).items():
             reports.setdefault(report_year, {})[table] = row
+    balances = statements.get_multi_year_statement(key, BALANCE, start - int(period == "FY"), year)
+    for report_year, row in balances.items():
+        if report_year >= start:
+            reports.setdefault(report_year, {})[BALANCE] = row
     if not reports:
         return {"earnings_quality_analysis": None, "error_msg": "没有可用的同报告期合并报表"}
 
-    # 年末报表可直接复用，季度结果则另取各年的期初余额。
-    if period == "FY":
-        opening = {report_year: tables[BALANCE] for report_year, tables in reports.items() if BALANCE in tables}
-        previous = statements.get_statement(key.with_year(start - 1), BALANCE)
-        if previous is not None:
-            opening[start - 1] = previous
-    else:
+    opening = balances
+    if period != "FY":
         annual_key = ReportKey(stock_code=key.stock_code, company_name=key.company_name, period="FY")
         opening = statements.get_multi_year_statement(annual_key, BALANCE, start - 1, year - 1)
 

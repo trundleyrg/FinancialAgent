@@ -3,7 +3,7 @@
 本文件分两部分：spec/registry（注册机制）+ StatementRepository（查询方法）。
 新增 task（Task 7）追加 StatementRepository 类。
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, Optional, Tuple, Type
 
 from src.db.models import (
@@ -91,6 +91,10 @@ def list_statements() -> Tuple[str, ...]:
 class StatementRepository(BaseRepository):
     """全部注册报表的统一查询。运行时集合由 _STATEMENT_REGISTRY 决定。"""
 
+    def __init__(self, connector, *, task_cache=None):
+        super().__init__(connector)
+        self._task_cache = task_cache
+
     @property
     def statements(self) -> Tuple[str, ...]:
         return list_statements()
@@ -135,12 +139,28 @@ class StatementRepository(BaseRepository):
     ) -> Dict[int, Dict[str, Any]]:
         if statement not in _STATEMENT_REGISTRY:
             raise ValueError(f"未知 statement: {statement}")
-        out: Dict[int, Dict[str, Any]] = {}
-        for y in range(start_year, end_year + 1):
-            d = self.get_statement(key.with_year(y), statement)
-            if d is not None:
-                out[y] = d
-        return out
+        if start_year > end_year:
+            return {}
+        # 按公司、期间取一批，按年份索引，包含缺年。仅显式传入的任务缓存可复用。
+        lookup = replace(key, year=None)
+        cache_key = (self.connector, statement, tuple(lookup.to_filter().items()))
+        cache = self._task_cache
+        rows = cache.get(cache_key) if cache is not None else None
+        if rows is None:
+            rows = {}
+            for row in self._query(statement, lookup):
+                rows.setdefault(row["report_year"], row)
+            if cache is not None:
+                cache[cache_key] = rows
+        return {y: dict(rows[y]) for y in range(start_year, end_year + 1) if y in rows}
+
+    def get_multi_year_quarterly_metrics(self, key: ReportKey, start_year: int, end_year: int) -> dict:
+        grouped = {}
+        for row in self._query("quarterly_financial_metrics", replace(key, year=None)):
+            year, scope = row["report_year"], row["scope"]
+            if start_year <= year <= end_year and scope in ("CURRENT", "YTD"):
+                grouped.setdefault(year, {}).setdefault(scope, row)
+        return grouped
 
     def get_multi_year_all_statements(
         self, key: ReportKey,

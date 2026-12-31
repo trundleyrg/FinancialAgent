@@ -16,6 +16,7 @@ DESCRIPTION = read_skill_description(Path(__file__).with_name("SKILL.md"))
 
 def run(
     state: dict[str, Any], llm: Any = None, *, trend_years: int = DEFAULT_TREND_YEARS,
+    statement_cache: dict | None = None,
 ) -> dict[str, Any]:
     """按指定报告期读取增长表现和主营分部。"""
     code, company = state.get("stock_code"), state.get("company_name")
@@ -25,7 +26,7 @@ def run(
         return {"growth_analysis": None, "error_msg": "请提供公司、有效报告期及正数趋势窗口"}
 
     db = get_db()
-    statements = StatementRepository(db)
+    statements = StatementRepository(db, task_cache=statement_cache)
     key = ReportKey(
         stock_code=normalize_stock_code(code) if code else None, company_name=company, period=period,
     )
@@ -36,10 +37,7 @@ def run(
             reports.setdefault(report_year, {})[table] = row
     quarterly = {}
     if period != "FY":
-        for report_year in range(start, year + 1):
-            scopes = statements.get_quarterly_metrics(key.with_year(report_year))
-            if any(scopes.values()):
-                quarterly[report_year] = scopes
+        quarterly = statements.get_multi_year_quarterly_metrics(key, start, year)
     if not reports and not quarterly:
         return {"growth_analysis": None, "error_msg": "没有可用的同报告期合并报表或季度指标"}
 

@@ -18,11 +18,12 @@ def run_optional_analysis(state: FinancialState) -> dict:
     from src.skills import run_skill
 
     errors = {}
+    statement_cache = {}
     for name, field in OPTIONAL_OUTPUTS.items():
         if name not in requested:
             continue
         try:
-            delta = run_skill(name, {**state, **updates}, llm=None)
+            delta = run_skill(name, {**state, **updates}, llm=None, statement_cache=statement_cache)
             updates[field] = delta.get(field)
             if updates[field] is None:
                 errors[name] = delta.get("error_msg") or "无可用数据"
