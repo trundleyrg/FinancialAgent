@@ -860,6 +860,28 @@ class CapitalChangeEvent(Model):
         )
 
 
+class CalculationCache(Model):
+    """每个报告窗口、计算项仅保留最新一份结果。"""
+    id = AutoField(primary_key=True)
+    stock_code = CharField(max_length=20)
+    report_year = IntegerField()
+    report_period = CharField(max_length=10)
+    window_years = IntegerField()
+    calculation = CharField(max_length=64)
+    formula_version = IntegerField()
+    input_hash = CharField(max_length=64)
+    payload_json = TextField()
+    created_at = DateTimeField(default=datetime.now)
+    updated_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        database = db
+        table_name = "calculation_cache"
+        indexes = (
+            (("stock_code", "report_year", "report_period", "window_years", "calculation"), True),
+        )
+
+
 class SkillAnalysisResult(Model):
     """各 skill 产出分析结果的统一持久化表。
 

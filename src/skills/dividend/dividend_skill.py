@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -12,7 +13,7 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
-from src.config import YI
+from src.config import DIVIDEND_DPS_CUT_TOLERANCE, FULL_YEAR_PERIODS, PERIOD_MONTHS, YI
 from src.config import (
     DEFAULT_DIVIDEND_STATS_YEARS,
     DEFAULT_LLM_RETRY_DELAY,
@@ -52,8 +53,23 @@ from src.tools.market_data_tool import get_stock_market_data
 from src.tools.skill_result_writer import save_skill_result
 from src.tools.valuation_fetcher import load_valuation_percentile
 from src.db.db_connector import get_db
-from src.db.repository import ReportKey, ShareStructureRepository, StatementRepository
+from src.db.repository import CalculationCacheRepository, ReportKey, ShareStructureRepository, StatementRepository
 from src.skills.dividend.dividend_growth import HORIZONS
+
+
+def _calculation_cache(stock_code, year, period, window):
+    if not stock_code:
+        return None
+    try:
+        repo = CalculationCacheRepository(get_db())
+        key = ReportKey(stock_code=stock_code, year=year, period=period)
+        return partial(
+            repo.get_or_compute, key, window,
+            settings=(HORIZONS, DIVIDEND_DPS_CUT_TOLERANCE, FULL_YEAR_PERIODS, PERIOD_MONTHS, YI),
+        )
+    except Exception as exc:
+        logger.warning("分红计算缓存不可用: %s", exc)
+        return None
 
 
 def _growth_inputs(stock_code, raw, start, end):
@@ -572,12 +588,14 @@ def run(
         # 1e. 算「分红持续性 + 经营稳定性」事实指标。
         # 放在取到股价之后 —— 「当年分红预估」要用 current_price 算股息率。
         try:
+            cache = _calculation_cache(stock_code, report_year, report_period, years_window)
             facts = compute_sustainability(
                 multi_year_summary, events_by_year, shares_by_year, debt_by_year,
                 current_price=current_price,
                 same_period_prev=same_period_prev or None,
                 growth_summary=growth_summary,
                 growth_shares=growth_shares,
+                calculate=cache,
             )
         except Exception as exc:
             logger.warning("持续性/稳定性指标计算失败: %s", exc)

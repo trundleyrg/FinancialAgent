@@ -1,4 +1,4 @@
-"""分红持续性 + 经营稳定性 指标计算(纯函数,不碰 DB / 不做 IO)。
+"""分红持续性 + 经营稳定性 指标计算(默认纯计算，调用方可注入缓存)。
 
 dividend skill 重构后的核心模块。设计原则:
 
@@ -1019,6 +1019,14 @@ def _growth_history(summary, events, shares):
     return annual
 
 
+def _compute_growth(growth_data, events, shares, fy_years):
+    return compute_growth(_growth_history(growth_data, events, shares), fy_years)
+
+
+def _direct_calculation(name, version, compute, *args):
+    return compute(*args)
+
+
 def compute_sustainability(
     multi_year_summary: Dict[str, Dict[str, Any]],
     events_by_year: Optional[Dict[str, List[Dict[str, Any]]]] = None,
@@ -1029,6 +1037,7 @@ def compute_sustainability(
     *,
     growth_summary: Optional[Dict[str, Dict[str, Any]]] = None,
     growth_shares: Optional[Dict[int, float]] = None,
+    calculate=None,
 ) -> Dict[str, Any]:
     """两个主题一起算,返回 ``{window, dividend_sustainability, operating_stability}``。
 
@@ -1039,6 +1048,7 @@ def compute_sustainability(
     Args:
         current_price: 当前股价(元/股),用于算「当年分红预估」的股息率。
             不给则不产出预估。
+        calculate: 可选的计算缓存入口，公式变更时递增对应的版本号。
         growth_summary: 含基本每股收益和额外历史年报，仅用于分红成长比较。
         growth_shares: 实际披露的年末股本，不使用相邻年份补值。
         same_period_prev: 「上一年**同报告期**」的数据
@@ -1049,20 +1059,20 @@ def compute_sustainability(
     years = _years(summary_in)
     period_by_year = {y: _period_of(summary_in, y) for y in years}
     fy_years = [y for y in years if period_by_year[y] in FULL_YEAR_PERIODS]
-    dividend = compute_dividend_sustainability(
-        multi_year_summary, events_by_year, shares_by_year, debt_by_year,
-        current_price=current_price,
+    calculate = calculate or _direct_calculation
+    dividend = calculate(
+        "dividend.sustainability", 1, compute_dividend_sustainability,
+        multi_year_summary, events_by_year, shares_by_year, debt_by_year, current_price,
     )
     growth_data = dict(summary_in)
     for y, row in (growth_summary or {}).items():
         growth_data[y] = {**growth_data.get(y, {}), **row}
     exact_shares = growth_shares if growth_shares is not None else shares_by_year
-    history = _growth_history(
-        growth_data,
+    growth = calculate(
+        "dividend.growth", 1, _compute_growth, growth_data,
         {str(k): v for k, v in (events_by_year or {}).items()},
-        {str(k): v for k, v in (exact_shares or {}).items()},
+        {str(k): v for k, v in (exact_shares or {}).items()}, fy_years,
     )
-    dividend["growth"] = compute_growth(history, fy_years)
     return {
         "window": {
             "years": years,
@@ -1074,9 +1084,9 @@ def compute_sustainability(
                 y for y in years if y not in set(fy_years)
             ],
         },
-        "dividend_sustainability": dividend,
-        "operating_stability": compute_operating_stability(
-            multi_year_summary, debt_by_year,
-            same_period_prev=same_period_prev,
+        "dividend_sustainability": {**dividend, "growth": growth},
+        "operating_stability": calculate(
+            "dividend.operating_stability", 1, compute_operating_stability,
+            multi_year_summary, debt_by_year, same_period_prev,
         ),
     }

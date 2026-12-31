@@ -24,6 +24,7 @@ from src.db.repository.statements import (
     list_statements,
 )
 from src.db.repository.metrics import MetricRepository
+from src.db.repository.calculation_cache import CalculationCacheRepository
 from src.db.repository.share_structure import ShareStructureRepository
 from src.db.repository.capital_change_events import CapitalChangeEventRepository
 
@@ -47,6 +48,7 @@ __all__ = [
     "ReportRepository",
     "StatementRepository",
     "MetricRepository",
+    "CalculationCacheRepository",
     "ShareStructureRepository",
     "CapitalChangeEventRepository",
     "StatementSpec",
