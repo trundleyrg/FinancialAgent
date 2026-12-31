@@ -1440,8 +1440,8 @@ def test_compute_revenue_profit_changes_empty_data():
     result = compute_revenue_profit_changes({})
     assert result["revenue_yoy"] == []
     assert result["net_profit_yoy"] == []
-    assert result["revenue_cagr"] == 0.0
-    assert result["net_profit_cagr"] == 0.0
+    assert result["revenue_cagr"] is None
+    assert result["net_profit_cagr"] is None
 
 
 # ──────────────────────────────────────────────────────────────────────────────

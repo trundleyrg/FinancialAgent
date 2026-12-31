@@ -31,6 +31,7 @@ dividend skill 重构后的核心模块。设计原则:
 from __future__ import annotations
 
 import math
+from src.tools.calculation_tools import comparable_growth
 from src.config import YI
 from src.config import FULL_YEAR_PERIODS, PERIOD_MONTHS
 from src.config import DIVIDEND_DPS_CUT_TOLERANCE
@@ -198,28 +199,16 @@ def _yoy(
     """
     out: Dict[str, Optional[float]] = {}
     for i, y in enumerate(years):
-        cur = _num(series.get(y))
-        if cur is None or i == 0:
-            out[y] = None
-            continue
-        prev_year = years[i - 1]
-        # 必须是**日历上相邻的上一年**(窗口中间断档时不跨缺口回溯)
+        prior = years[i - 1] if i else y
         try:
-            if int(prev_year) != int(y) - 1:
-                out[y] = None
-                continue
+            elapsed = int(y) - int(prior)
         except ValueError:
             out[y] = None
             continue
-        if period_by_year is not None:
-            if period_by_year.get(prev_year) != period_by_year.get(y):
-                out[y] = None
-                continue
-        prev = _num(series.get(prev_year))
-        if prev is None or prev <= 0:
-            out[y] = None
-            continue
-        out[y] = (cur - prev) / prev * 100.0
+        out[y], _ = comparable_growth(
+            _num(series.get(y)), _num(series.get(prior)), elapsed,
+            same_period=not period_by_year or period_by_year.get(y) == period_by_year.get(prior),
+        )
     return out
 
 
@@ -267,9 +256,7 @@ def _cagr(
     if len(pts) < 2:
         return None
     (y0, v0), (y1, v1) = pts[0], pts[-1]
-    if y1 <= y0:
-        return None
-    return ((v1 / v0) ** (1.0 / (y1 - y0)) - 1.0) * 100.0
+    return comparable_growth(v1, v0, y1 - y0, compound=True)[0]
 
 
 def _below(series: Dict[str, Optional[float]], years: List[str], threshold: float) -> List[str]:

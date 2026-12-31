@@ -249,6 +249,25 @@ def calculate_solvency(balance_sheet: Dict[str, Any], income_statement: Optional
         }
 
 
+def comparable_growth(current, base, years=1, *, same_period=True, compound=False):
+    """返回未舍入百分比和不可比原因。同比只比较相邻年度。"""
+    if not same_period:
+        return None, "报告期不可比"
+    if years < 1 or (not compound and years != 1):
+        return None, "缺少可比年份" if compound else "缺少上年同期数据"
+    if current is None:
+        return None, "缺少本期数据"
+    if base is None:
+        return None, "缺少基期数据" if compound else "缺少上年同期数据"
+    if base <= 0:
+        return None, "同期基数非正"
+    if compound:
+        if current <= 0:
+            return None, "末期非正"
+        return ((current / base) ** (1 / years) - 1) * 100, None
+    return (current - base) / base * 100, None
+
+
 def calculate_growth(current_data: Dict[str, Any], previous_data: Optional[Dict[str, Any]] = None) -> dict:
     """按同报告期比较，保留零增长和缺数的区别。"""
     current = current_data.get("income_statement") or {}
@@ -256,16 +275,10 @@ def calculate_growth(current_data: Dict[str, Any], previous_data: Optional[Dict[
     result = {}
     for key, field in (("revenue_growth", "operating_revenue"), ("profit_growth", "net_profit")):
         value, base = current.get(field), previous.get(field)
-        reason = None
-        if value is None:
-            reason = "缺少本期数据"
-        elif base is None:
-            reason = "缺少上年同期数据"
-        elif current.get("report_period") != previous.get("report_period"):
-            reason = "报告期不可比"
-        elif base <= 0:
-            reason = "同期基数非正"
-        result[key] = None if reason else round((value - base) / base * 100, 2)
+        change, reason = comparable_growth(
+            value, base, same_period=not previous or current.get("report_period") == previous.get("report_period"),
+        )
+        result[key] = None if reason else round(change, 2)
         result[key + "_reason"] = reason
     return result
 

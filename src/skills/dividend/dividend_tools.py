@@ -15,6 +15,7 @@ from src.config import (
     FINANCIAL_CHART_DPI,
 )
 from src.db.db_connector import get_db
+from src.tools.calculation_tools import comparable_growth
 from src.tools.market_data_tool import get_dividend_stats
 
 logger = logging.getLogger("Skills.Dividend")
@@ -321,93 +322,32 @@ def _summary_period(m: dict[str, Any] | None) -> str:
     return str((m or {}).get("report_period") or "FY").upper()
 
 
-def compute_revenue_profit_changes(
-    multi_year_summary: dict[str, dict[str, Any]],
-) -> dict[str, Any]:
-    """按年份排序算营收 / 归母净利润的 YoY 增速 + CAGR(首年→末年)。
-
-    **报告期不可比时不算 YoY** —— 上一年是 FY、这一年只有 Q3(9 个月累计)，
-    直接比会得出假暴跌(实测军信股份 301109:2026 Q3 营收 24.25 亿 vs
-    2025 FY 27.48 亿 → 假的 -11.74%;同报告期比(2026 Q3 vs 2025 Q3)
-    实际是 **+12.11%**)。报告正文里的同比由 sustainability 模块用
-    「上一年同报告期」算,这里的趋势表只是配套 CSV/图,口径不一致就留空。
-
-    Args:
-        multi_year_summary: {year_str: {"operating_revenue": float,
-                              "net_profit": float, "report_period": str}}
-
-    Returns:
-        {
-            "years": [year_str, ...]    # 排序后年份
-            "revenue_yoy": [pct, ...]    # 同 years 顺序,首年 = None/0
-            "net_profit_yoy": [pct, ...] # 同上
-            "revenue_cagr": float        # 首年→末年 CAGR,数据不足返 0
-            "net_profit_cagr": float     # 同上(低基数股票需谨慎解读)
-        }
-    """
-    years = sorted(multi_year_summary.keys())
-    revenue_yoy: list[float] = []
-    profit_yoy: list[float] = []
-
-    for i, y in enumerate(years):
-        m = multi_year_summary.get(y) or {}
-        rev = m.get("operating_revenue")
-        prof = m.get("net_profit")
-        # 期间不同 → 不可比(拿 9 个月累计与 12 个月全年比 = 假暴跌)
-        comparable = i == 0 or _summary_period(m) == _summary_period(
-            multi_year_summary.get(years[i - 1])
+def compute_revenue_profit_changes(multi_year_summary: dict[str, Any]) -> dict[str, Any]:
+    """同比要求相邻年份。复合增速要求首尾同期间，按实际年数折算。"""
+    years = sorted(multi_year_summary, key=int)
+    result = {"years": years}
+    for field, label in (("operating_revenue", "revenue"), ("net_profit", "net_profit")):
+        values, reasons = [], []
+        for i, year in enumerate(years):
+            current = multi_year_summary[year] or {}
+            previous = (multi_year_summary[years[i - 1]] or {}) if i else {}
+            change, reason = comparable_growth(
+                current.get(field), previous.get(field), int(year) - int(years[i - 1]) if i else 0,
+                same_period=not i or _summary_period(current) == _summary_period(previous),
+            )
+            values.append(round(change, 2) if change is not None else None)
+            reasons.append(reason)
+        first = (multi_year_summary[years[0]] or {}) if years else {}
+        last = (multi_year_summary[years[-1]] or {}) if years else {}
+        cagr, reason = comparable_growth(
+            last.get(field), first.get(field), int(years[-1]) - int(years[0]) if years else 0,
+            same_period=_summary_period(first) == _summary_period(last), compound=True,
         )
-        if not comparable:
-            revenue_yoy.append(None)
-            profit_yoy.append(None)
-            continue
-        if i == 0 or rev is None or rev <= 0:
-            revenue_yoy.append(0.0)
-        else:
-            prev_rev = (multi_year_summary.get(years[i - 1]) or {}).get(
-                "operating_revenue"
-            )
-            if prev_rev and prev_rev > 0:
-                revenue_yoy.append(round((rev - prev_rev) / prev_rev * 100, 2))
-            else:
-                revenue_yoy.append(0.0)
-
-        if i == 0 or prof is None or prof <= 0:
-            profit_yoy.append(0.0)
-        else:
-            prev_prof = (multi_year_summary.get(years[i - 1]) or {}).get(
-                "net_profit"
-            )
-            if prev_prof and prev_prof > 0:
-                profit_yoy.append(round((prof - prev_prof) / prev_prof * 100, 2))
-            else:
-                profit_yoy.append(0.0)
-
-    # CAGR:首年→末年(年数 = len-1)
-    def _cagr(first, last, n_years):
-        if first is None or last is None or first <= 0 or last <= 0 or n_years <= 0:
-            return 0.0
-        return round(((last / first) ** (1 / n_years) - 1) * 100, 2)
-
-    n = int(years[-1]) - int(years[0]) if len(years) >= 2 else 0
-    rev_cagr = 0.0
-    profit_cagr = 0.0
-    if n > 0:
-        first_rev = (multi_year_summary.get(years[0]) or {}).get("operating_revenue")
-        last_rev = (multi_year_summary.get(years[-1]) or {}).get("operating_revenue")
-        rev_cagr = _cagr(first_rev, last_rev, n)
-
-        first_profit = (multi_year_summary.get(years[0]) or {}).get("net_profit")
-        last_profit = (multi_year_summary.get(years[-1]) or {}).get("net_profit")
-        profit_cagr = _cagr(first_profit, last_profit, n)
-
-    return {
-        "years": years,
-        "revenue_yoy": revenue_yoy,
-        "net_profit_yoy": profit_yoy,
-        "revenue_cagr": rev_cagr,
-        "net_profit_cagr": profit_cagr,
-    }
+        result[label + "_yoy"] = values
+        result[label + "_yoy_reasons"] = reasons
+        result[label + "_cagr"] = round(cagr, 2) if cagr is not None else None
+        result[label + "_cagr_reason"] = reason
+    return result
 
 
 def _build_dividend_extra_columns(

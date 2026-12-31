@@ -64,3 +64,19 @@ def test_report_retries_incomplete_and_invalid_json_in_same_budget(monkeypatch):
     chain.invoke.side_effect = [{}, OutputParserException("bad JSON"), complete]
     assert dividend_skill._invoke_dividend_report(chain, {}) == complete
     assert chain.invoke.call_count == 3
+
+
+@pytest.mark.parametrize("year,period,base,value,yoy,cagr", [
+    ("2025", "FY", 100, 121, None, 10),
+    ("2024", "Q3", 100, 121, None, None),
+    ("2024", "FY", -1, 10, None, None),
+    ("2024", "FY", 100, 100, 0, 0),
+    ("2024", "FY", 100, None, None, None),
+    ("2024", "FY", 100, -10, -110, None),
+])
+def test_growth_comparability(year, period, base, value, yoy, cagr):
+    result = compute_revenue_profit_changes({
+        "2023": {"net_profit": base}, year: {"report_period": period, "net_profit": value},
+    })
+    assert result["net_profit_yoy"] == [None, yoy]
+    assert result["net_profit_cagr"] == cagr
