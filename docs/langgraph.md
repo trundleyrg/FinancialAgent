@@ -167,6 +167,8 @@ intent_classification_node(state) -> FinancialState
            └─────────┬───────────┘
                      ▼
             ┌──────────────┐
+            │optional_analysis
+            ├──────────────┤
             │  run_summary │
             └──────┬───────┘
                    ▼
@@ -182,7 +184,7 @@ intent_classification_node(state) -> FinancialState
    - **有数据** → 直接执行分析（跳过 PDF 解析）
    - **无数据** → `parse_pdf` → `extract_financial_data` → `save_to_database`
 4. 数据准备好后，**并行**执行 `run_cyclical_analysis` 和 `run_fundamental_analysis`
-5. 两个分析都完成后，执行 `run_summary` 汇总结果
+5. 两个分析完成后，先运行 `optional_analysis`，再由 `run_summary` 汇总结果
 6. `run_summary` 后进入 `END`，流程结束
 
 > **dividend 不在主图里**：红利分析由 `main.py run` / `main.py analyze` 直接调用
@@ -199,7 +201,7 @@ intent_classification_node(state) -> FinancialState
             ▼
     ┌───────┴────────┐
     │ 条件边          │
-    │ route_based_on_│
+    │ selected       │
     │ stock_types    │
     └───┬────┬───┬───┘
         │    │   │
@@ -215,6 +217,8 @@ intent_classification_node(state) -> FinancialState
       └───┬───┴────────┘
           ▼
       ┌────────┐
+      │optional_analysis
+      ├────────┤
       │aggregate│
       └───┬────┘
           ▼
@@ -234,22 +238,17 @@ def should_parse_pdf(state: FinancialState) -> Literal["parse_pdf", "run_analysi
     return "run_analysis" if has_data else "parse_pdf"
 ```
 
-### 4.2 `route_based_on_stock_types`
+### 4.2 两条流程共用分析分支
 
-**文件**: `src/graph/graph.py`（`FinancialAgentsGraph._build_graph` 内部闭包）
+`src/graph/graph.py` 中的 `attach_analysis` 负责并行分析、可选分析、汇总和结束节点。
+主图执行固定分支。分类图选择与 `stock_types` 匹配的全部分支，未匹配时执行基本面分析。
 
-```python
-def route_based_on_stock_types(state: FinancialState) -> str:
-    stock_types = state.get("stock_types", [])
-    routes = []
-    if "cyclical" in stock_types:
-        routes.append("cyclical")
-    if "dividend" in stock_types:
-        routes.append("dividend")
-    if "fundamental" in stock_types or (not any(t in stock_types for t in ["cyclical", "dividend"])):
-        routes.append("fundamental")
-    return routes[0] if routes else "fundamental"
-```
+各分支的错误按名称合并到 `analysis_errors`。汇合后按 `optional_skills` 执行盈利质量、成长质量和资本配置，
+在本次调用内共享三表查询结果。可选项的异常单独记录在 `optional_skill_errors`。
+部分成功时状态为 `partial`，综合报告注明缺口。全部失败时状态为 `error`，跳过建议生成。
+
+红利分析将结构化事实写入 `dividend_analysis.facts`，综合报告和节点追踪回放直接读取这些数据。
+旧追踪记录缺少结构化结果时，使用股票代码、年份及已知报告期筛选兼容的 Markdown 文件。
 
 ## 5. 图的构建与编译
 

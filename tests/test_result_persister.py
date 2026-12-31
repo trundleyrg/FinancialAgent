@@ -1,8 +1,6 @@
 """result_persister 测试:主报告整合 dividend_analysis 数据情况 + 判断结果。"""
 from __future__ import annotations
 
-import json
-from pathlib import Path
 
 import pytest
 
@@ -226,6 +224,7 @@ def test_build_markdown_report_embeds_dividend_section_when_available(
     """
     monkeypatch.chdir(dividend_md)
     results = extract_analysis_results(sample_trace_entries)
+    results["session_info"]["stock_code"] = "999999"
     md = build_markdown_report(results, memory_dir=dividend_md)
 
     # 1. dividend section 存在,子节齐全
@@ -278,3 +277,35 @@ def test_current_run_does_not_reuse_other_dividend_reports(dividend_md):
     results["dividend_analysis"] = {"report_path": str(report)}
     md = build_markdown_report(results, memory_dir=dividend_md)
     assert "69.42" in md and "88.88" not in md
+
+
+def test_structured_dividend_replay_without_markdown(tmp_path):
+    data = {
+        "report_path": str(tmp_path / "missing.md"),
+        "facts": {"dividend_sustainability": {
+            "summary": {"payout_ratio_mean_pct": 42.5},
+            "by_year": [{"年份": 2024, "报告期": "FY", "每股分红(元)": 1.23}],
+        }},
+        "strengths": [{"point": "样本优势", "evidence": "连续五年"}],
+    }
+    results = extract_analysis_results([{"event_type": "analysis_result", "node_name": "analysis_dividend",
+                                         "data": data}])
+    text = build_markdown_report(results)
+    for item in ("42.50", "1.23", "样本优势", "连续五年", "dividend_analysis.facts"):
+        assert item in text
+
+
+@pytest.mark.parametrize("mismatch", [{"stock_code": "000001"}, {"report_year": 2025}, {"report_period": "Q3"}])
+def test_old_trace_filters_dividend_by_session(dividend_md, mismatch):
+    session = {"stock_code": "999999", "report_year": 2024, "report_period": "FY", **mismatch}
+    assert "## 四、红利股分析" not in build_markdown_report({"session_info": session}, memory_dir=dividend_md)
+
+
+def test_graph_updates_replay_without_directory_lookup(dividend_md):
+    entries = [{"event_type": "node_output", "node_name": "aggregate",
+                "data": {"summary": {"combined_rating": "HOLD"}}}]
+    report = build_markdown_report(extract_analysis_results(entries), memory_dir=dividend_md)
+    assert "HOLD" in report and "69.42" not in report
+    entries.insert(0, {"event_type": "node_output", "node_name": "analysis_dividend",
+                       "data": {"dividend_analysis": {"facts": {}, "strengths": ["来自本轮"]}}})
+    assert "来自本轮" in build_markdown_report(extract_analysis_results(entries))

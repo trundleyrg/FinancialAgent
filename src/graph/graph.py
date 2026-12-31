@@ -68,6 +68,30 @@ def summary_node(llm):
     return run
 
 
+def attach_analysis(graph, llm, entry, branches, summary, *, classify=False):
+    """共用同一层并行分支。按分类选择子集，或固定执行全部分支。"""
+    for name, node in branches.items():
+        graph.add_node(node, analysis_node(name, llm))
+    graph.add_node("optional_analysis", run_optional_analysis)
+    graph.add_node(summary, summary_node(llm))
+
+    if classify:
+        def selected(state):
+            types = state.get("stock_types") or []
+            return [name for name in branches if name in types] or ["fundamental"]
+
+        graph.add_conditional_edges(entry, selected, branches)
+        for node in branches.values():
+            graph.add_edge(node, "optional_analysis")
+    else:
+        for node in branches.values():
+            graph.add_edge(entry, node)
+        graph.add_edge(list(branches.values()), "optional_analysis")
+
+    graph.add_edge("optional_analysis", summary)
+    graph.add_edge(summary, END)
+
+
 def should_parse_pdf(state: FinancialState) -> Literal["parse_pdf", "run_analysis"]:
     """
     条件路由函数：判断是否需要解析 PDF
@@ -117,11 +141,6 @@ def create_financial_agent_graph(llm: Any) -> StateGraph:
     graph.add_node("save_to_database", create_save_to_database_node())
     graph.add_node("dispatch_analysis", lambda _s: {})
 
-    # 添加分析 Agent 节点（cyclical / dividend / fundamental / summary 均已迁入 skill，统一通过 run_skill 分发）
-    graph.add_node("run_cyclical_analysis", analysis_node("cyclical", llm))
-    graph.add_node("run_fundamental_analysis", analysis_node("fundamental", llm))
-    graph.add_node("run_summary", summary_node(llm))
-
     # 设置入口点
     graph.set_entry_point("check_data_availability")
 
@@ -143,17 +162,9 @@ def create_financial_agent_graph(llm: Any) -> StateGraph:
     graph.add_edge("extract_financial_data", "save_to_database")
     graph.add_edge("save_to_database", "dispatch_analysis")
 
-    # 并行执行两个分析
-    graph.add_edge("dispatch_analysis", "run_cyclical_analysis")
-    graph.add_edge("dispatch_analysis", "run_fundamental_analysis")
-
-    # 两个分析都完成后进行总结
-    graph.add_node("optional_analysis", run_optional_analysis)
-    graph.add_edge(["run_cyclical_analysis", "run_fundamental_analysis"], "optional_analysis")
-    graph.add_edge("optional_analysis", "run_summary")
-
-    # 总结后结束
-    graph.add_edge("run_summary", END)
+    attach_analysis(graph, llm, "dispatch_analysis", {
+        "cyclical": "run_cyclical_analysis", "fundamental": "run_fundamental_analysis",
+    }, "run_summary")
 
     return graph
 
@@ -217,11 +228,6 @@ class FinancialAgentsGraph:
 
         # 创建分析节点
         self.intent_node = _create_intent_classification_node(llm)
-        self.cyclical_node = analysis_node("cyclical", llm)
-        self.dividend_node = analysis_node("dividend", llm)
-        self.fundamental_node = analysis_node("fundamental", llm)
-        self.summary_node = summary_node(llm)
-
         # 状态跟踪
         self.curr_state: Optional[FinancialState] = None
         self.company_name: Optional[str] = None
@@ -235,49 +241,11 @@ class FinancialAgentsGraph:
 
         # 添加节点
         workflow.add_node("intent_classification", self.intent_node)
-        workflow.add_node("analysis_cyclical", self.cyclical_node)
-        workflow.add_node("analysis_dividend", self.dividend_node)
-        workflow.add_node("analysis_fundamental", self.fundamental_node)
-        workflow.add_node("aggregate", self.summary_node)
-
-        # 设置入口点
         workflow.set_entry_point("intent_classification")
-
-        # 定义条件路由函数（返回单个目标节点或目标节点列表实现多路并行）
-        def route_based_on_stock_types(state: FinancialState) -> List[str]:
-            """根据 stock_types 决定走哪条或多条路径"""
-            stock_types = state.get("stock_types", [])
-            routes: List[str] = []
-            if "cyclical" in stock_types:
-                routes.append("cyclical")
-            if "dividend" in stock_types:
-                routes.append("dividend")
-            if "fundamental" in stock_types or (not any(t in stock_types for t in ["cyclical", "dividend"])):
-                routes.append("fundamental")
-            return routes or ["fundamental"]
-
-        # 使用条件边实现多选判断
-        workflow.add_conditional_edges(
-            "intent_classification",
-            route_based_on_stock_types,
-            {
-                "cyclical": "analysis_cyclical",
-                "dividend": "analysis_dividend",
-                "fundamental": "analysis_fundamental"
-            }
-        )
-
-        # 同一步的分类分支完成后只执行一次可选分析。
-        workflow.add_node("optional_analysis", run_optional_analysis)
-        workflow.add_edge("analysis_cyclical", "optional_analysis")
-        workflow.add_edge("analysis_dividend", "optional_analysis")
-        workflow.add_edge("analysis_fundamental", "optional_analysis")
-
-        workflow.add_edge("optional_analysis", "aggregate")
-
-        # aggregate 是终点
-        workflow.add_edge("aggregate", END)
-
+        attach_analysis(workflow, self.llm, "intent_classification", {
+            "cyclical": "analysis_cyclical", "dividend": "analysis_dividend",
+            "fundamental": "analysis_fundamental",
+        }, "aggregate", classify=True)
         return workflow.compile()
 
     def propagate(

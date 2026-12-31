@@ -6,7 +6,8 @@ from src.graph.state import OPTIONAL_OUTPUTS, FinancialState
 
 def run_optional_analysis(state: FinancialState) -> dict:
     updates = {}
-    actual = (state.get("fundamental_analysis") or {}).get("report_period")
+    actual = next((result["report_period"] for key in ("fundamental_analysis", "dividend_analysis", "cyclical_analysis")
+                   if (result := state.get(key)) and result.get("report_period")), None)
     if actual and actual != state.get("report_period"):
         updates["report_period"] = actual
     requested = state.get("optional_skills") or []

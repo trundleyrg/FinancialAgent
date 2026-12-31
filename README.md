@@ -59,6 +59,7 @@ FinancialAgent/
 │   │   └── summary/         # 投资建议汇总
 │   ├── tools/               # PDF 解析、下载、联网取数、计算与出图
 │   │   ├── pdf_page_engine.py    # 共享 PDF 页级解析引擎
+│   │   ├── report_ingestion.py            # CLI、LangGraph、UI 共用入库服务
 │   │   ├── chapter_extractor.py  # 章节定位 + 跨页表格合并
 │   │   ├── quarterly_metrics_extractor.py  # 季报 KPI 抽取
 │   │   ├── download_cninfo_reports.py      # 巨潮年报/季报下载 + 分红公告
@@ -78,6 +79,8 @@ FinancialAgent/
 │   ├── db/
 │   │   ├── models.py         # Peewee ORM 模型 + Pydantic 校验模型
 │   │   ├── table_models.py   # TableWithHeader 等 PDF 表格中间结构
+│   │   ├── table_parser.py   # 报表字段匹配、期间及单位换算
+│   │   ├── excel_export.py   # 数据库报表导出
 │   │   ├── db_connector.py   # 数据库 CRUD/DDL/落库（DuckDB + PostgreSQL）
 │   │   └── repository/       # 查询层（项目唯一的读入口）
 │   │       ├── keys.py       # ReportKey

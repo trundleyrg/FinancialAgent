@@ -38,13 +38,27 @@ def extract_analysis_results(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
         node_name = entry.get("node_name")
 
         if event_type == "session_start":
-            results["session_info"] = data
-        elif event_type == "classification_result":
+            results["session_info"] = dict(data)
+        elif event_type == "state_initialized":
+            for field in ("stock_code", "report_year", "report_period"):
+                if data.get(field):
+                    results["session_info"][field] = data[field]
+        elif event_type == "node_output":
+            if node_name == "intent_classification":
+                results["classification"] = data
+            for field in ("cyclical_analysis", "dividend_analysis", "fundamental_analysis", "summary"):
+                if field in data:
+                    results[field] = data[field]
+            # 新格式追踪里未执行红利节点时，也不能回读历史报告。
+            results.setdefault("dividend_analysis", None)
+        elif event_type in ("classification_result", "intent_classification"):
             results["classification"] = data
         elif event_type == "analysis_result":
-            if node_name == "run_cyclical_analysis":
+            if node_name in ("run_cyclical_analysis", "analysis_cyclical"):
                 results["cyclical_analysis"] = data
-            elif node_name == "run_fundamental_analysis":
+            elif node_name in ("run_dividend_analysis", "analysis_dividend"):
+                results["dividend_analysis"] = data
+            elif node_name in ("run_fundamental_analysis", "analysis_fundamental"):
                 results["fundamental_analysis"] = data
         elif event_type == "summary_result":
             results["summary"] = data
@@ -127,7 +141,7 @@ def _bullet_list(items: List[str]) -> str:
     return "\n".join(f"- {i}" for i in items) if items else "- 暂无"
 
 
-def load_dividend_data(memory_dir: str | Path) -> Optional[Dict[str, Any]]:
+def load_dividend_data(memory_dir: str | Path, *, session=None) -> Optional[Dict[str, Any]]:
     """从 memory_dir 里读最新的 `分析报告_分红_*.md`,提取事实指标 + 优劣判断。
 
     返回 dict:
@@ -150,9 +164,21 @@ def load_dividend_data(memory_dir: str | Path) -> Optional[Dict[str, Any]]:
         return None
 
     md_files = sorted(memory_dir.glob("分析报告_分红_*.md"))
-    if not md_files:
-        return None
-    return _read_dividend_report(md_files[-1])
+    session = session or {}
+    for candidate in reversed(md_files):
+        key = candidate.stem.rsplit("_", 2)
+        if len(key) != 3:
+            continue
+        if session.get("stock_code") and key[-2] != str(session["stock_code"]):
+            continue
+        if session.get("report_year") and key[-1] != str(session["report_year"]):
+            continue
+        if session.get("report_period"):
+            text = candidate.read_text(encoding="utf-8")
+            if f"{key[-1]}年 {session['report_period']}" not in text.split("---", 1)[0]:
+                continue
+        return _read_dividend_report(candidate)
+    return None
 
 
 def _read_dividend_report(latest: Path) -> dict:
@@ -242,13 +268,16 @@ def build_markdown_report(
     risks = _bullet_list(summary.get("key_risks") or summary.get("risk_factors", []))
     suggestion = summary.get("recommendation") or summary.get("investment_suggestion", "暂无投资建议")
 
-    # 红利股分析数据(从独立的分红 markdown 报告里抓)
-    if "dividend_analysis" in results:
-        # 当前分析只能引用本轮生成的报告。旧追踪记录仍按原方式读取。
-        path = (results.get("dividend_analysis") or {}).get("report_path")
+    current = results.get("dividend_analysis") or {}
+    if "facts" in current:
+        from src.skills.dividend.dividend_report import dividend_report_sections
+
+        dividend = dividend_report_sections(current)
+    elif "dividend_analysis" in results:
+        path = current.get("report_path")
         dividend = _read_dividend_report(Path(path)) if path and Path(path).is_file() else None
     else:
-        dividend = load_dividend_data(memory_dir) if memory_dir else None
+        dividend = load_dividend_data(memory_dir, session=session) if memory_dir else None
 
     # 时间戳
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -361,6 +390,9 @@ def build_markdown_report(
     tail = ""
     if dividend and (
         dividend.get("dividend_summary")
+        or dividend.get("dividend_by_year_md")
+        or dividend.get("operating_summary")
+        or dividend.get("watch_items")
         or dividend.get("strengths")
         or dividend.get("weaknesses")
     ):

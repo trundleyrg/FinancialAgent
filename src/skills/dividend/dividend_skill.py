@@ -301,7 +301,7 @@ def run(
     company_name = state.get("company_name")
     stock_code = state.get("stock_code")
     report_year = state.get("report_year")
-    report_period = state.get("report_period")
+    report_period = (state.get("report_period") or "FY").upper()
 
     if not company_name or not report_year:
         logger.error("缺少公司信息，无法进行红利股分析")
@@ -342,8 +342,9 @@ def run(
                 ),
             }
 
-        balance_sheet = financial_data.get("balance_sheet", {})
-        income_statement = financial_data.get("income_statement", {})
+        report_period = (financial_data.get("income_statement") or {}).get("report_period") or report_period
+        balance_sheet = financial_data.get("balance_sheet") or {}
+        income_statement = financial_data.get("income_statement") or {}
 
         # 1b. 近 N 年财务时间序列（用于看趋势）；缺失年份键缺失，不抛错。
         # prompt 里只塞关键字段（营收/净利/经营现金流/分红现金支出/总资产），
@@ -853,9 +854,15 @@ def run(
             except Exception as exc:
                 logger.warning("红利分析 markdown 生成失败: %s", exc)
 
+        # 结构化事实独立于 Markdown 文件，供综合报告和离线重放使用。
+        result["facts"] = facts
+        result["report_year"] = report_year
+        result["report_period"] = report_period
+        result["stock_code"] = stock_code
+
         # 持久化到 skill_analysis_results（失败仅日志，不影响返回）
         save_skill_result(
-            "dividend", state, result,
+            "dividend", {**state, "report_period": report_period}, result,
             input_context={
                 "financial_data": financial_data,
                 "analysis_metrics": analysis_metrics,

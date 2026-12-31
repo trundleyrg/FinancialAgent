@@ -345,6 +345,35 @@ _CALIBER_NOTES: List[str] = [
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+def dividend_report_sections(result: dict) -> dict:
+    """从本轮事实构建汇总报告需要的表格和条目。"""
+    facts = result.get("facts") or {}
+    dividend = facts.get("dividend_sustainability") or {}
+    operating = facts.get("operating_stability") or {}
+    annual = dividend.get("by_year") or []
+
+    def points(key):
+        items = []
+        for line in _render_points(result.get(key)):
+            if line.startswith("  - ") and items:
+                items[-1] += "\n" + line
+            elif line != "- 暂无":
+                items.append(line.removeprefix("- "))
+        return items
+
+    return {
+        "source_md_name": "dividend_analysis.facts",
+        "dividend_summary": {k: _md_format_value(v) for k, v in
+                             _dividend_summary_rows(result, dividend["summary"])} if dividend.get("summary") else {},
+        "operating_summary": {k: _md_format_value(v) for k, v in
+                              _operating_summary_rows(operating["summary"])} if operating.get("summary") else {},
+        "dividend_by_year_md": _rows_table(annual, DIVIDEND_COLS) if annual else "",
+        "strengths": points("strengths"),
+        "weaknesses": points("weaknesses"),
+        "watch_items": points("watch_items"),
+    }
+
+
 def build_dividend_report(
     result: Dict[str, Any],
     *,

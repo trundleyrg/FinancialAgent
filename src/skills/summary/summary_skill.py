@@ -134,7 +134,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
                 folder = DATA_DIR / code / "memory"
                 folder.mkdir(parents=True, exist_ok=True)
                 report = build_markdown_report({
-                    "session_info": {"company": company_name, "stock_code": code, "report_year": report_year},
+                    "session_info": {"company": company_name, "stock_code": code, "report_year": report_year,
+                                     "report_period": report_period},
                     "classification": {"stock_types": state.get("stock_types", [])},
                     "dividend_analysis": dividend_analysis,
                     "cyclical_analysis": cyclical_analysis,

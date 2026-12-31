@@ -154,7 +154,7 @@ def run(
     company_name = state.get("company_name")
     stock_code = state.get("stock_code")
     report_year = state.get("report_year")
-    report_period = state.get("report_period")
+    report_period = (state.get("report_period") or "FY").upper()
 
     years_window = trend_years if trend_years is not None else DEFAULT_TREND_YEARS
     if years_window < 1:
@@ -178,9 +178,10 @@ def run(
             stock_code=stock_code,
         )
 
-        balance_sheet = financial_data.get("balance_sheet", {})
-        income_statement = financial_data.get("income_statement", {})
-        cash_flow = financial_data.get("cash_flow", {})
+        report_period = (financial_data.get("income_statement") or {}).get("report_period") or report_period
+        balance_sheet = financial_data.get("balance_sheet") or {}
+        income_statement = financial_data.get("income_statement") or {}
+        cash_flow = financial_data.get("cash_flow") or {}
 
         # 2. 计算分析指标
         profitability = calculate_profitability(income_statement, balance_sheet)
@@ -291,6 +292,7 @@ def run(
         )
         raw_result = chain.invoke({"system": system_msg, "user": user_msg})
         result = _normalize_llm_result(raw_result)
+        result["report_period"] = report_period
 
         logger.info(
             "周期股分析完成: %s, 周期位置=%s, 优势 %d 条 / 劣势 %d 条",
@@ -326,7 +328,7 @@ def run(
 
         # 持久化到 skill_analysis_results（失败仅日志，不影响返回）
         save_skill_result(
-            "cyclical", state, result,
+            "cyclical", {**state, "report_period": report_period}, result,
             input_context={
                 "financial_data": financial_data,
                 "analysis_metrics": analysis_metrics,
