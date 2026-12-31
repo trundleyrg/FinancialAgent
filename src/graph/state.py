@@ -3,7 +3,7 @@
 """
 
 from typing import NotRequired, Annotated, List, TypedDict, Optional, Dict, Any
-from operator import add
+from operator import add, or_
 
 
 # 股票类型枚举（与 src/tools/stock_type_config.py 保持一致）
@@ -101,6 +101,7 @@ class FinancialState(TypedDict):
 
     # 错误日志，用于错误处理分支
     error_msg: Optional[str]
+    analysis_errors: Annotated[Dict[str, str], or_]
 
     # 最终保存到数据库的记录 ID
     record_id: Optional[int]

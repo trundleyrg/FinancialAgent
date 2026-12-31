@@ -50,6 +50,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
     dividend_analysis = state.get("dividend_analysis")
     fundamental_analysis = state.get("fundamental_analysis")
 
+    errors = state.get("analysis_errors") or {}
     evidence = collect_evidence(state)
     if not any([cyclical_analysis, dividend_analysis, fundamental_analysis, evidence["records"]]):
         logger.error("缺少前置分析结果，无法进行总结")
@@ -82,6 +83,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
         if evidence["records"] or evidence["errors"]:
             system_msg += "\n\n## 可选财报分析证据（同一指标仅计一次，缺失或不可比不作推断）\n"
             system_msg += json.dumps(evidence, ensure_ascii=False)
+        if errors:
+            system_msg += "\n以下模块未完成，注明缺口并避免引用其结论\n" + json.dumps(errors, ensure_ascii=False)
         user_msg = _USER_PROMPT.format(
             company_name=company_name or "未知",
             stock_code=stock_code or "未知",
@@ -99,6 +102,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
         # 3. 注入时间戳（与原 summary_agent 行为一致）
         result["analysis_timestamp"] = datetime.now().isoformat()
         result["analysis_weights"] = weights
+        result["analysis_errors"] = errors
         result.update(valuation)
         result["price_targets"] = prices
         result.pop("analysis_evidence", None)

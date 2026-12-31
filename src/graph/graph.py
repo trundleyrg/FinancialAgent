@@ -33,6 +33,41 @@ from src.graph.optional_analysis import run_optional_analysis
 logger = logging.getLogger("Graph")
 
 
+def analysis_node(name, llm):
+    """并行分支只写自己的结果和可合并的错误。"""
+    def run(state):
+        from src.skills import run_skill
+
+        key = name + "_analysis"
+        try:
+            delta = run_skill(name, state, llm)
+            if delta.get(key):
+                return {key: delta[key]}
+            message = delta.get("error_msg") or "未生成分析结果"
+        except Exception:
+            logger.exception("分析分支失败 %s", name)
+            message = "分析异常，请检查日志"
+        return {key: None, "analysis_errors": {name: message}}
+
+    return run
+
+
+def summary_node(llm):
+    def run(state):
+        from src.skills import run_skill
+
+        errors = {**state.get("analysis_errors", {}), **state.get("optional_skill_errors", {})}
+        fields = ("cyclical_analysis", "dividend_analysis", "fundamental_analysis", *OPTIONAL_OUTPUTS.values())
+        if not any(state.get(field) for field in fields):
+            return {"status": "error", "summary": None, "error_msg": "所有分析均未生成结果"}
+        delta = run_skill("summary", state, llm)
+        if not delta.get("summary"):
+            return {**delta, "status": "error"}
+        return {**delta, "status": "partial" if errors else "completed"}
+
+    return run
+
+
 def should_parse_pdf(state: FinancialState) -> Literal["parse_pdf", "run_analysis"]:
     """
     条件路由函数：判断是否需要解析 PDF
@@ -83,10 +118,9 @@ def create_financial_agent_graph(llm: Any) -> StateGraph:
     graph.add_node("dispatch_analysis", lambda _s: {})
 
     # 添加分析 Agent 节点（cyclical / dividend / fundamental / summary 均已迁入 skill，统一通过 run_skill 分发）
-    from src.skills import run_skill
-    graph.add_node("run_cyclical_analysis", lambda s: run_skill("cyclical", s, llm))
-    graph.add_node("run_fundamental_analysis", lambda s: run_skill("fundamental", s, llm))
-    graph.add_node("run_summary", lambda s: run_skill("summary", s, llm))
+    graph.add_node("run_cyclical_analysis", analysis_node("cyclical", llm))
+    graph.add_node("run_fundamental_analysis", analysis_node("fundamental", llm))
+    graph.add_node("run_summary", summary_node(llm))
 
     # 设置入口点
     graph.set_entry_point("check_data_availability")
@@ -183,10 +217,10 @@ class FinancialAgentsGraph:
 
         # 创建分析节点
         self.intent_node = _create_intent_classification_node(llm)
-        self.cyclical_node = self._create_cyclical_node()
-        self.dividend_node = self._create_dividend_node()
-        self.fundamental_node = self._create_fundamental_node()
-        self.summary_node = self._create_summary_node()
+        self.cyclical_node = analysis_node("cyclical", llm)
+        self.dividend_node = analysis_node("dividend", llm)
+        self.fundamental_node = analysis_node("fundamental", llm)
+        self.summary_node = summary_node(llm)
 
         # 状态跟踪
         self.curr_state: Optional[FinancialState] = None
@@ -194,34 +228,6 @@ class FinancialAgentsGraph:
 
         # 构建图
         self.graph = self._build_graph()
-
-    def _create_cyclical_node(self):
-        """创建周期股分析节点（skill 调用）。"""
-        def node(state):
-            from src.skills import run_skill
-            return run_skill("cyclical", state, self.llm)
-        return node
-
-    def _create_dividend_node(self):
-        """创建红利股分析节点（skill 调用）。"""
-        def node(state):
-            from src.skills import run_skill
-            return run_skill("dividend", state, self.llm)
-        return node
-
-    def _create_fundamental_node(self):
-        """创建基本面分析节点（skill 调用）。"""
-        def node(state):
-            from src.skills import run_skill
-            return run_skill("fundamental", state, self.llm)
-        return node
-
-    def _create_summary_node(self):
-        """创建总结节点（skill 调用）。"""
-        def node(state):
-            from src.skills import run_skill
-            return run_skill("summary", state, self.llm)
-        return node
 
     def _build_graph(self) -> Any:
         """构建状态图"""
@@ -363,5 +369,7 @@ class FinancialAgentsGraph:
             **{field: self.curr_state[field] for field in (*OPTIONAL_OUTPUTS.values(), "optional_skill_errors")
                if field in self.curr_state},
             "summary": self.curr_state.get("summary"),
+            "analysis_errors": self.curr_state.get("analysis_errors", {}),
+            "error_msg": self.curr_state.get("error_msg"),
             "status": self.curr_state.get("status"),
         }

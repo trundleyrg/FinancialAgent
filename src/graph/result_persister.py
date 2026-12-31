@@ -235,6 +235,8 @@ def build_markdown_report(
         value = growth.get(key)
         return f"{value}%" if value is not None else growth.get(key + "_reason") or "N/A"
 
+    gaps = "\n".join(f"> {name} 分析未完成，{error}" for name, error in
+                     (summary.get("analysis_errors") or {}).items())
     rating = summary.get("combined_rating") or summary.get("final_rating", "N/A")
     highlights = _bullet_list(summary.get("key_strengths") or summary.get("key_highlights", []))
     risks = _bullet_list(summary.get("key_risks") or summary.get("risk_factors", []))
@@ -254,6 +256,7 @@ def build_markdown_report(
     md = f"""# {session.get('company', '未知公司')} ({session.get('stock_code', '未知代码')}) 投资分析报告
 
 > 生成时间: {timestamp}
+{gaps}
 > 报告期: {fundamental.get('report_year') or session.get('report_year', '未知年份')} {fundamental.get('report_period') or session.get('report_period') or ''}
 
 ---
