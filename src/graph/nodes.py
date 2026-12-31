@@ -1,4 +1,4 @@
-"""协调流程和按股票类型分派流程的节点说明。"""
+"""统一分析图的节点说明。"""
 
 from typing import TypedDict
 
@@ -15,16 +15,13 @@ _NODE_DETAILS = {
     "parse_pdf": ("coordinator", "解析 PDF 并提取报告信息"),
     "extract_financial_data": ("coordinator", "提取财务报表"),
     "save_to_database": ("coordinator", "保存财务数据"),
-    "dispatch_analysis": ("coordinator", "分派周期股和基本面分析"),
-    "run_cyclical_analysis": ("cyclical", "运行周期股分析"),
-    "run_fundamental_analysis": ("fundamental", "运行基本面分析"),
+    "dispatch_analysis": ("coordinator", "分派本次分析任务"),
     "optional_analysis": ("coordinator", "按需运行盈利质量、成长质量和资本配置分析"),
     "run_summary": ("summary", "汇总分析并保存综合报告"),
     "intent_classification": ("coordinator", "识别股票类型与分析意图"),
     "analysis_cyclical": ("cyclical", "运行周期股分析"),
     "analysis_dividend": ("dividend", "运行红利股分析"),
     "analysis_fundamental": ("fundamental", "运行基本面分析"),
-    "aggregate": ("summary", "汇总所选分析并保存综合报告"),
 }
 
 NODES: dict[str, GraphNode] = {

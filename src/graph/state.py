@@ -33,6 +33,7 @@ class FinancialState(TypedDict):
     """
     定义 FinancialAgent 的状态结构
     """
+    analysis_only: NotRequired[bool]
     optional_skills: NotRequired[List[str]]
     optional_skill_errors: NotRequired[Dict[str, str]]
     earnings_quality_analysis: NotRequired[Optional[Dict[str, Any]]]

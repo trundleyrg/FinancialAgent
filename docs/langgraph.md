@@ -117,138 +117,46 @@ intent_classification_node(state) -> FinancialState
 根据公司经营范围和名称，使用 `src/tools/stock_type_config.py` 的关键词匹配判断
 股票类型（多选）：`cyclical` / `dividend` / `growth` / `value` / `defensive` / `fundamental`。
 
-## 3. 工作流程图
+## 3. 统一工作流
 
-### 3.1 主工作流程 (`src/graph/graph.py`)
-
-```text
-┌─────────────────────────────┐
-│   check_data_availability    │ ← 入口点
-└───────────┬─────────────────┘
-            │
-            ▼
-┌─────────────────────────────┐
-│     fetch_capital_changes    │  幂等 + fail-soft
-└───────────┬─────────────────┘
-            │
-            ▼
-    ┌───────┴───────┐
-    │ 条件路由      │
-    │ should_parse_ │
-    │ pdf           │
-    └───┬───────┬───┘
-        │       │
-   有数据│       │无数据
-        │       ▼
-        │  ┌──────────┐
-        │  │ parse_pdf│
-        │  └────┬─────┘
-        │       ▼
-        │  ┌───────────────────┐
-        │  │extract_financial_ │
-        │  │data               │
-        │  └────┬──────────────┘
-        │       ▼
-        │  ┌──────────────┐
-        │  │save_to_      │
-        │  │database      │
-        │  └────┬─────────┘
-        │       │
-        ▼───────┴──────┐
-                       │
-            ┌──────────┴──────────┐
-            │                      │
-            ▼                      ▼
-   ┌────────────────┐    ┌────────────────┐
-   │run_cyclical_   │    │run_fundamental_│
-   │analysis        │    │analysis        │
-   └───────┬────────┘    └───────┬────────┘
-           │                     │
-           └─────────┬───────────┘
-                     ▼
-            ┌──────────────┐
-            │optional_analysis
-            ├──────────────┤
-            │  run_summary │
-            └──────┬───────┘
-                   ▼
-                 END
+```mermaid
+flowchart TD
+    start([开始]) --> mode{直接分析}
+    mode -->|是| classify[intent_classification]
+    mode -->|否| check[check_data_availability]
+    check --> fetch[fetch_capital_changes]
+    fetch -->|财务数据充足| dispatch[dispatch_analysis]
+    fetch -->|需要解析| parse[parse_pdf]
+    parse --> extract[extract_financial_data]
+    extract --> save[save_to_database]
+    save --> dispatch
+    classify --> dispatch
+    dispatch -->|选择分支| cyclical[analysis_cyclical]
+    dispatch -->|选择分支| dividend[analysis_dividend]
+    dispatch -->|选择分支| fundamental[analysis_fundamental]
+    cyclical --> optional[optional_analysis]
+    dividend --> optional
+    fundamental --> optional
+    optional --> summary[run_summary]
+    summary --> finish([结束])
 ```
 
-**流程说明**:
+`create_financial_agent_graph` 定义全部节点与边。`compile_graph(llm)` 和 `FinancialAgentsGraph(llm)` 都使用这一定义。
 
-1. `check_data_availability` 检查数据库中是否有近十年数据
-2. `fetch_capital_changes` 拉取股本变动事件（分红数据是 dividend skill 的唯一输入源，
-   拉不到会静默降级，所以单独成节点且 fail-soft）
-3. 根据检查结果条件路由：
-   - **有数据** → 直接执行分析（跳过 PDF 解析）
-   - **无数据** → `parse_pdf` → `extract_financial_data` → `save_to_database`
-4. 数据准备好后，**并行**执行 `run_cyclical_analysis` 和 `run_fundamental_analysis`
-5. 两个分析完成后，先运行 `optional_analysis`，再由 `run_summary` 汇总结果
-6. `run_summary` 后进入 `END`，流程结束
+## 4. 路由与结果汇总
 
-> **dividend 不在主图里**：红利分析由 `main.py run` / `main.py analyze` 直接调用
-> `src.skills.dividend.dividend_skill.run()`；若走意图分类图（`FinancialAgentsGraph`），
-> 则会按 `stock_types` 分发到 `analysis_dividend`。
+| 输入 | 财报数据准备 | 主分析选择 |
+|---|---|---|
+| 默认调用 `compile_graph(llm).invoke(state)` | 检查历史数据、刷新股本变动事件，按需解析 PDF 并入库 | 周期与基本面并行 |
+| `analysis_only=True`，由 `FinancialAgentsGraph.propagate()` 自动设置 | 直接使用现有数据 | 按公司名称和经营范围的关键词匹配并行分派，未匹配时执行基本面 |
 
-### 3.2 意图分类流程 (`FinancialAgentsGraph._build_graph`)
-
-```text
-┌──────────────────────────┐
-│ intent_classification     │ ← 入口点
-└───────────┬──────────────┘
-            │
-            ▼
-    ┌───────┴────────┐
-    │ 条件边          │
-    │ selected       │
-    │ stock_types    │
-    └───┬────┬───┬───┘
-        │    │   │
-   cyclical│   │dividend
-        │    │   │fundamental
-        ▼    ▼   ▼
-   ┌────┐ ┌───┐ ┌──────────┐
-   │    │ │   │ │analysis_ │
-   │    │ │   │ │fundamenta│
-   │    │ │   │ │l         │
-   └──┬─┘ └──┬─┘ └────┬─────┘
-      │       │        │
-      └───┬───┴────────┘
-          ▼
-      ┌────────┐
-      │optional_analysis
-      ├────────┤
-      │aggregate│
-      └───┬────┘
-          ▼
-        END
-```
-
-## 4. 条件路由
-
-### 4.1 `should_parse_pdf`
-
-**文件**: `src/graph/graph.py`
-
-```python
-def should_parse_pdf(state: FinancialState) -> Literal["parse_pdf", "run_analysis"]:
-    data_availability = state.get("data_availability", {})
-    has_data = data_availability.get("has_data", False)
-    return "run_analysis" if has_data else "parse_pdf"
-```
-
-### 4.2 两条流程共用分析分支
-
-`src/graph/graph.py` 中的 `attach_analysis` 负责并行分析、可选分析、汇总和结束节点。
-主图执行固定分支。分类图选择与 `stock_types` 匹配的全部分支，未匹配时执行基本面分析。
-
-各分支的错误按名称合并到 `analysis_errors`。汇合后按 `optional_skills` 执行盈利质量、成长质量和资本配置，
-在本次调用内共享三表查询结果。可选项的异常单独记录在 `optional_skill_errors`。
-部分成功时状态为 `partial`，综合报告注明缺口。全部失败时状态为 `error`，跳过建议生成。
+两种方式均在此次选中的主分析汇合后进入 `optional_analysis`，根据 `optional_skills`
+依次运行盈利质量、成长质量和资本配置，三项共享本轮的财报查询缓存。
+最后由 `run_summary` 汇总已有结果。单项失败记录在 `analysis_errors` 或
+`optional_skill_errors`。部分成功时状态为 `partial`，全部失败时状态为 `error`。
 
 红利分析将结构化事实写入 `dividend_analysis.facts`，综合报告和节点追踪回放直接读取这些数据。
-旧追踪记录缺少结构化结果时，使用股票代码、年份及已知报告期筛选兼容的 Markdown 文件。
+旧追踪记录缺少结构化结果时，按股票代码、年份及已知报告期筛选兼容的 Markdown 文件。
 
 ## 5. 图的构建与编译
 

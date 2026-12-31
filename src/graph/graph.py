@@ -1,23 +1,9 @@
-"""
-构建 StateGraph、节点和边的逻辑
-
-定义 FinancialAgent 的完整处理流程图：
-1. 检查数据可用性 → 判断是否需要解析 PDF
-2. 拉取股本变动事件（分红/送股/转增/配股），幂等 + fail-soft
-3. 如果数据充足 → 直接进行数据分析
-4. 如果数据不足 → 解析 PDF → 提取文本和表格
-5. 提取财务数据 → 结构化数据
-6. 保存到数据库
-7. 并行执行：周期股分析 + 基本面分析
-8. 综合总结 → 最终建议
-
-同时提供 FinancialAgentsGraph 类，用于协调整个投研 Agent 工作流。
-"""
+"""构建统一投研流程图，支持财报准备和直接分析。"""
 
 from typing import Any, Literal, Optional, List, Dict
 import logging
 
-from langgraph.graph import StateGraph, END
+from langgraph.graph import StateGraph, START, END
 
 from src.graph.state import FinancialState, OPTIONAL_OUTPUTS, ValuationScenarios
 from src.graph.coordinator_nodes import (
@@ -68,28 +54,22 @@ def summary_node(llm):
     return run
 
 
-def attach_analysis(graph, llm, entry, branches, summary, *, classify=False):
-    """共用同一层并行分支。按分类选择子集，或固定执行全部分支。"""
-    for name, node in branches.items():
-        graph.add_node(node, analysis_node(name, llm))
-    graph.add_node("optional_analysis", run_optional_analysis)
-    graph.add_node(summary, summary_node(llm))
+ANALYSIS_NODES = {
+    "cyclical": "analysis_cyclical",
+    "dividend": "analysis_dividend",
+    "fundamental": "analysis_fundamental",
+}
 
-    if classify:
-        def selected(state):
-            types = state.get("stock_types") or []
-            return [name for name in branches if name in types] or ["fundamental"]
 
-        graph.add_conditional_edges(entry, selected, branches)
-        for node in branches.values():
-            graph.add_edge(node, "optional_analysis")
-    else:
-        for node in branches.values():
-            graph.add_edge(entry, node)
-        graph.add_edge(list(branches.values()), "optional_analysis")
+def _select_analysis(state: FinancialState) -> list[str]:
+    if not state.get("analysis_only"):
+        return ["cyclical", "fundamental"]
+    types = state.get("stock_types") or []
+    return [name for name in ANALYSIS_NODES if name in types] or ["fundamental"]
 
-    graph.add_edge("optional_analysis", summary)
-    graph.add_edge(summary, END)
+
+def _entry_route(state: FinancialState) -> str:
+    return "intent_classification" if state.get("analysis_only") else "check_data_availability"
 
 
 def should_parse_pdf(state: FinancialState) -> Literal["parse_pdf", "run_analysis"]:
@@ -103,7 +83,7 @@ def should_parse_pdf(state: FinancialState) -> Literal["parse_pdf", "run_analysi
         "parse_pdf" 如果数据不足需要解析
         "run_analysis" 如果数据充足直接分析
     """
-    data_availability = state.get("data_availability", {})
+    data_availability = state.get("data_availability") or {}
     has_data = data_availability.get("has_data", False)
 
     if has_data:
@@ -113,27 +93,8 @@ def should_parse_pdf(state: FinancialState) -> Literal["parse_pdf", "run_analysi
 
 
 def create_financial_agent_graph(llm: Any) -> StateGraph:
-    """
-    创建 FinancialAgent 主图
-
-    流程说明：
-    1. check_data_availability: 检查数据库中是否有近十年数据
-    2. 根据检查结果条件路由：
-       - 有数据 → 直接执行分析（跳过 PDF 解析）
-       - 无数据 → 解析 PDF → 提取数据 → 保存到数据库
-    3. run_cyclical_analysis + run_fundamental_analysis: 并行执行两个分析
-    4. run_summary: 汇总两个分析结果
-
-    Args:
-        llm: LLM 实例，将传递给分析 Agent
-
-    Returns:
-        未编译的 StateGraph（调用方需 .compile() 或使用 compile_graph()）
-    """
-    # 创建 StateGraph
+    """创建两种运行方式共用的未编译状态图。"""
     graph = StateGraph(FinancialState)
-
-    # 添加协调器节点
     graph.add_node("check_data_availability", create_check_data_availability_node())
     graph.add_node("fetch_capital_changes", fetch_capital_changes_node)
     graph.add_node("parse_pdf", create_parse_pdf_node())
@@ -141,8 +102,9 @@ def create_financial_agent_graph(llm: Any) -> StateGraph:
     graph.add_node("save_to_database", create_save_to_database_node())
     graph.add_node("dispatch_analysis", lambda _s: {})
 
-    # 设置入口点
-    graph.set_entry_point("check_data_availability")
+    graph.add_node("intent_classification", _create_intent_classification_node(llm))
+    graph.add_conditional_edges(START, _entry_route, ["check_data_availability", "intent_classification"])
+    graph.add_edge("intent_classification", "dispatch_analysis")
 
     # 数据可用性检查完成后，先拉取股本变动事件，再做条件路由
     graph.add_edge("check_data_availability", "fetch_capital_changes")
@@ -162,9 +124,14 @@ def create_financial_agent_graph(llm: Any) -> StateGraph:
     graph.add_edge("extract_financial_data", "save_to_database")
     graph.add_edge("save_to_database", "dispatch_analysis")
 
-    attach_analysis(graph, llm, "dispatch_analysis", {
-        "cyclical": "run_cyclical_analysis", "fundamental": "run_fundamental_analysis",
-    }, "run_summary")
+    graph.add_node("optional_analysis", run_optional_analysis)
+    graph.add_node("run_summary", summary_node(llm))
+    for name, node in ANALYSIS_NODES.items():
+        graph.add_node(node, analysis_node(name, llm))
+        graph.add_edge(node, "optional_analysis")
+    graph.add_conditional_edges("dispatch_analysis", _select_analysis, ANALYSIS_NODES)
+    graph.add_edge("optional_analysis", "run_summary")
+    graph.add_edge("run_summary", END)
 
     return graph
 
@@ -226,27 +193,12 @@ class FinancialAgentsGraph:
         # 初始化组件
         self.propagator = Propagator(max_recur_limit=max_recur_limit)
 
-        # 创建分析节点
-        self.intent_node = _create_intent_classification_node(llm)
         # 状态跟踪
         self.curr_state: Optional[FinancialState] = None
         self.company_name: Optional[str] = None
 
         # 构建图
-        self.graph = self._build_graph()
-
-    def _build_graph(self) -> Any:
-        """构建状态图"""
-        workflow = StateGraph(FinancialState)
-
-        # 添加节点
-        workflow.add_node("intent_classification", self.intent_node)
-        workflow.set_entry_point("intent_classification")
-        attach_analysis(workflow, self.llm, "intent_classification", {
-            "cyclical": "analysis_cyclical", "dividend": "analysis_dividend",
-            "fundamental": "analysis_fundamental",
-        }, "aggregate", classify=True)
-        return workflow.compile()
+        self.graph = compile_graph(llm)
 
     def propagate(
         self,
@@ -288,6 +240,7 @@ class FinancialAgentsGraph:
             report_period=report_period,
         )
 
+        init_state["analysis_only"] = True
         if optional_skills is not None:
             init_state["optional_skills"] = optional_skills
         if buyback_disclosures is not None:
