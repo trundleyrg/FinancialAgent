@@ -249,47 +249,25 @@ def calculate_solvency(balance_sheet: Dict[str, Any], income_statement: Optional
         }
 
 
-def calculate_growth(current_data: Dict[str, Any], previous_data: Optional[Dict[str, Any]] = None) -> Dict[str, float]:
-    """
-    计算成长性指标
-
-    Args:
-        current_data: 当前期数据（包含 income_statement 等）
-        previous_data: 上期数据（可选）
-
-    Returns:
-        成长性指标字典
-    """
-    try:
-        current_income = current_data.get("income_statement", {})
-        previous_income = previous_data.get("income_statement", {}) if previous_data else {}
-
-        current_revenue = _get_value(current_income, "operating_revenue")
-        previous_revenue = _get_value(previous_income, "operating_revenue")
-
-        current_net_profit = _get_value(current_income, "net_profit")
-        previous_net_profit = _get_value(previous_income, "net_profit")
-
-        # 营收增长率
-        revenue_growth = 0.0
-        if previous_revenue and previous_revenue > 0:
-            revenue_growth = ((current_revenue - previous_revenue) / previous_revenue) * 100
-
-        # 净利润增长率
-        profit_growth = 0.0
-        if previous_net_profit and previous_net_profit > 0:
-            profit_growth = ((current_net_profit - previous_net_profit) / previous_net_profit) * 100
-
-        return {
-            "revenue_growth": round(revenue_growth, 2),
-            "profit_growth": round(profit_growth, 2)
-        }
-    except Exception as e:
-        logger.error(f"计算成长性指标失败: {e}")
-        return {
-            "revenue_growth": 0.0,
-            "profit_growth": 0.0
-        }
+def calculate_growth(current_data: Dict[str, Any], previous_data: Optional[Dict[str, Any]] = None) -> dict:
+    """按同报告期比较，保留零增长和缺数的区别。"""
+    current = current_data.get("income_statement") or {}
+    previous = (previous_data or {}).get("income_statement") or {}
+    result = {}
+    for key, field in (("revenue_growth", "operating_revenue"), ("profit_growth", "net_profit")):
+        value, base = current.get(field), previous.get(field)
+        reason = None
+        if value is None:
+            reason = "缺少本期数据"
+        elif base is None:
+            reason = "缺少上年同期数据"
+        elif current.get("report_period") != previous.get("report_period"):
+            reason = "报告期不可比"
+        elif base <= 0:
+            reason = "同期基数非正"
+        result[key] = None if reason else round((value - base) / base * 100, 2)
+        result[key + "_reason"] = reason
+    return result
 
 
 def calculate_cyclical_metrics(

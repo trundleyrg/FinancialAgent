@@ -5,15 +5,18 @@ from src.graph.state import OPTIONAL_OUTPUTS, FinancialState
 
 
 def run_optional_analysis(state: FinancialState) -> dict:
+    updates = {}
+    actual = (state.get("fundamental_analysis") or {}).get("report_period")
+    if actual and actual != state.get("report_period"):
+        updates["report_period"] = actual
     requested = state.get("optional_skills") or []
     if not requested:
-        return {}
+        return updates
     if not isinstance(requested, (list, tuple)) or any(name not in OPTIONAL_OUTPUTS for name in requested):
         raise ValueError("optional_skills 请使用 earnings、growth、capital 组成的列表")
 
     from src.skills import run_skill
 
-    updates = {}
     errors = {}
     for name, field in OPTIONAL_OUTPUTS.items():
         if name not in requested:

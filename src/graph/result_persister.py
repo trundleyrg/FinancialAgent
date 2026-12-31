@@ -229,6 +229,12 @@ def build_markdown_report(
     cyclical = results.get("cyclical_analysis") or {}
     fundamental = results.get("fundamental_analysis") or {}
     summary = results.get("summary") or {}
+    growth = fundamental.get("growth") or {}
+
+    def growth_display(key):
+        value = growth.get(key)
+        return f"{value}%" if value is not None else growth.get(key + "_reason") or "N/A"
+
     rating = summary.get("combined_rating") or summary.get("final_rating", "N/A")
     highlights = _bullet_list(summary.get("key_strengths") or summary.get("key_highlights", []))
     risks = _bullet_list(summary.get("key_risks") or summary.get("risk_factors", []))
@@ -248,7 +254,7 @@ def build_markdown_report(
     md = f"""# {session.get('company', '未知公司')} ({session.get('stock_code', '未知代码')}) 投资分析报告
 
 > 生成时间: {timestamp}
-> 报告期: {session.get('report_year', '未知年份')}
+> 报告期: {fundamental.get('report_year') or session.get('report_year', '未知年份')} {fundamental.get('report_period') or session.get('report_period') or ''}
 
 ---
 
@@ -325,8 +331,8 @@ def build_markdown_report(
 
 | 指标 | 数值 | 评价 |
 |------|------|------|
-| 营收增长率 | {fundamental.get('growth', {}).get('revenue_growth', 'N/A')}% | {fundamental.get('growth', {}).get('analysis', '')} |
-| 净利润增长率 | {fundamental.get('growth', {}).get('profit_growth', 'N/A')}% | - |
+| 营收增长率 | {growth_display('revenue_growth')} | {fundamental.get('growth', {}).get('analysis', '')} |
+| 净利润增长率 | {growth_display('profit_growth')} | - |
 
 ### 3.5 运营效率
 

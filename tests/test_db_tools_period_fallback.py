@@ -177,3 +177,31 @@ def test_get_multi_year_uses_best_available_period_per_year():
     queried = {(c["year"], c["period"]) for c in repo.calls}
     assert (2025, "FY") in queried, f"2025 应按 FY 查,实际查了 {queried}"
     assert (2026, "H1") in queried, f"2026 应按 H1 查,实际查了 {queried}"
+
+
+@pytest.mark.parametrize("prior,expected", [(None, None), (75, 20.0)])
+def test_fundamental_compares_actual_period_only(monkeypatch, prior, expected):
+    from langchain_core.runnables import RunnableLambda
+    from src.skills.fundamental import fundamental_skill
+    from src.graph.result_persister import build_markdown_report
+
+    rows = {
+        (2025, "Q3"): {"operating_revenue": 90, "report_period": "Q3"},
+        (2024, "FY"): {"operating_revenue": 100, "report_period": "FY"},
+    }
+    if prior:
+        rows[2024, "Q3"] = {"operating_revenue": prior, "report_period": "Q3"}
+    repo = _FakeRepo(rows)
+    monkeypatch.setattr(fundamental_skill, "save_skill_result", lambda *args, **kwargs: None)
+    with _patch_repos(repo):
+        delta = fundamental_skill.run(
+            {"company_name": "样本", "report_year": 2025, "report_period": "FY"},
+            RunnableLambda(lambda _: '{"growth":{"revenue_growth":-10}}'),
+        )
+    result = delta["fundamental_analysis"]
+    assert result["growth"]["revenue_growth"] == expected
+    assert result["report_period"] == "Q3" and result["requested_period"] == "FY"
+    assert {c["period"] for c in repo.calls if c["year"] == 2024} == {"Q3"}
+    report = build_markdown_report(delta)
+    assert "2025 Q3" in report
+    assert ("缺少上年同期" if prior is None else "20.0%") in report

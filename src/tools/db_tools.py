@@ -249,7 +249,7 @@ def _resolve_lookup_name(
 
 def get_all_financial_data(
     company_name: Optional[str], year: int, period: str,
-    stock_code: Optional[str] = None,
+    stock_code: Optional[str] = None, *, allow_fallback: bool = True,
 ) -> Dict[str, Any]:
     """获取 3 张合并表（向后兼容的旧形状）。
 
@@ -258,6 +258,8 @@ def get_all_financial_data(
         year / period: 报告期定位。
         stock_code: 6 位股票代码。**建议总是传** —— 它是稳定主键,
             比 company_name 更可靠(公司改名 / 简称不一致时仍能查到)。
+
+    allow_fallback=False 时严格按指定期间读取。
 
     **期间回退**:指定期间查不到时(如年中做分析、当年年报还没出,
     只有 Q1/H1/Q3 季报),退到该年实际可用的最新期间,避免整份分析
@@ -271,7 +273,7 @@ def get_all_financial_data(
         "income_statement": stmts.get_statement(key, "consolidated_income_statement"),
         "cash_flow":        stmts.get_statement(key, "consolidated_cash_flow_statement"),
     }
-    if out["income_statement"] is not None:
+    if not allow_fallback or out["income_statement"] is not None:
         return out
 
     # 落空 → 期间回退

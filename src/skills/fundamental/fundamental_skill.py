@@ -82,7 +82,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
     company_name = state.get("company_name")
     stock_code = state.get("stock_code")
     report_year = state.get("report_year")
-    report_period = state.get("report_period")
+    requested_period = report_period = (state.get("report_period") or "FY").upper()
 
     if not company_name or not report_year:
         logger.error("缺少公司信息，无法进行基本面分析")
@@ -102,8 +102,9 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             period=report_period,
         )
 
-        balance_sheet = financial_data.get("balance_sheet", {})
-        income_statement = financial_data.get("income_statement", {})
+        balance_sheet = financial_data.get("balance_sheet") or {}
+        income_statement = financial_data.get("income_statement") or {}
+        report_period = income_statement.get("report_period") or requested_period
 
         # 2. 计算分析指标
         profitability = calculate_profitability(income_statement, balance_sheet)
@@ -114,7 +115,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
         previous_data = get_all_financial_data(
             company_name=company_name,
             stock_code=stock_code,
-            year=report_year - 1,
+            year=report_year - 1, allow_fallback=False,
             period=report_period,
         )
         growth = calculate_growth(
@@ -166,6 +167,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             | llm | JsonOutputParser()
         )
         result = chain.invoke({"system": system_msg, "user": user_msg})
+        result.update(report_year=report_year, report_period=report_period, requested_period=requested_period)
+        result["growth"] = growth
         result["price_targets"] = price_targets
         for field in ("risk_reward_ratio", "risk_reward_unavailable_reason"):
             result[field] = price_targets[field]
@@ -177,7 +180,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
 
         # 持久化到 skill_analysis_results（失败仅日志，不影响返回）
         save_skill_result(
-            "fundamental", state, result,
+            "fundamental", {**state, "report_period": report_period}, result,
             input_context={
                 "financial_data": financial_data,
                 "analysis_metrics": analysis_metrics,
