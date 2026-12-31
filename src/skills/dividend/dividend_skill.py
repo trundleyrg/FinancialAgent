@@ -883,6 +883,7 @@ def run(
             },
         )
 
+        result["report_path"] = markdown_path
         return {"dividend_analysis": result}
 
     except Exception as e:

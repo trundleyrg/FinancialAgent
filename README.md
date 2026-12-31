@@ -43,6 +43,7 @@ FinancialAgent/
 │   │   ├── state.py         # FinancialState (TypedDict)
 │   │   ├── graph.py         # 主图构建 + FinancialAgentsGraph
 │   │   ├── coordinator_nodes.py  # 协调器节点（含 fetch_capital_changes）
+│   │   ├── optional_analysis.py  # 可选财报分析
 │   │   ├── nodes.py         # 图节点元数据定义
 │   │   ├── propagation.py   # 状态初始化（Propagator）
 │   │   └── result_persister.py   # 结果落盘为 Markdown 报告
@@ -51,6 +52,9 @@ FinancialAgent/
 │   │   ├── _types.py        # Skill Protocol
 │   │   ├── cyclical/        # 周期股分析
 │   │   ├── dividend/        # 红利股分析
+│   │   ├── earnings/        # 盈利质量
+│   │   ├── growth/          # 成长质量
+│   │   ├── capital/         # 年度资本配置
 │   │   ├── fundamental/     # 基本面分析
 │   │   └── summary/         # 投资建议汇总
 │   ├── tools/               # PDF 解析、下载、联网取数、计算与出图
@@ -151,13 +155,35 @@ YAML frontmatter）与同名前缀的 Python 模块：
 | --- | --- | --- |
 | `cyclical` | 公司经营什么 → 周期定位 → 分部盈利 → 产能/存货/CAPEX → PB/CAPE 估值 | 独立 markdown 报告 |
 | `dividend` | 分红持续性 + 经营稳定性（**不做个股评分/评级**） | markdown 报告 + 趋势图/CSV |
-| `fundamental` | 基本面指标 | 结构化 JSON |
+| `earnings` | 盈利质量、现金转化和营运资本 | `earnings_quality_analysis` |
+| `growth` | 同期增长、单季与累计、分部贡献 | `growth_analysis` |
+| `capital` | 年度资金来源与用途、公告分红和回购 | `capital_analysis`（仅 FY） |
+| `fundamental` | 基本面指标、EPS × PE 估值情景 | 结构化 JSON |
 | `summary` | 汇总各 skill 结果给出投资建议 | 结构化 JSON 和综合 Markdown 报告 |
 
 `_loader.py` 扫描 `skills/<name>/<name>_skill.py` 构建 registry，校验 `SKILL.md`
 frontmatter 的 `name` 与目录名一致；图节点统一通过 `src.skills.run_skill(name, state, llm)`
 调用。**skill 包内所有文件名都带 skill 名前缀**（`dividend_skill.py` / `dividend_tools.py` …），
 避免不同 skill 出现同名 `skill.py` / `tools.py`。
+
+### 按需补充财报分析
+
+两个 LangGraph 入口均支持 `optional_skills`，默认关闭。股票类型仍由原分类逻辑决定。使用已配置的 `llm` 和已入库报表即可调用。
+
+```python
+from src.graph import FinancialAgentsGraph
+
+state = FinancialAgentsGraph(llm).propagate(
+    company_name="东阿阿胶", stock_code="000423", report_year=2025, report_period="FY",
+    optional_skills=["earnings", "growth", "capital"],
+)
+```
+
+使用 `compile_graph(llm).invoke(state)` 时，将同名列表写入输入状态。也可以用
+`run_skill("earnings", state, llm=None)` 独立运行，其他两项同理。
+同时启用时，成长质量可以引用盈利质量的现金流证据。完整结果保留在各自的状态字段中。
+`summary.analysis_evidence` 仅汇总本期指标，保留来源和计量单位，同一指标的单季与累计分别展示。
+缺少报表或季报请求资本配置时，原因保存在 `optional_skill_errors`，其他模块继续执行。
 
 ### 分红与估值口径
 

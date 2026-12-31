@@ -10,6 +10,14 @@ from operator import add
 from src.tools.stock_type_config import STOCK_TYPES as STOCK_TYPES
 
 
+# 成长质量可引用同一轮盈利质量的现金背离证据。
+OPTIONAL_OUTPUTS = {
+    "earnings": "earnings_quality_analysis",
+    "growth": "growth_analysis",
+    "capital": "capital_analysis",
+}
+
+
 class ValuationScenarios(TypedDict):
     base_eps: float
     base_pe: float
@@ -25,6 +33,11 @@ class FinancialState(TypedDict):
     """
     定义 FinancialAgent 的状态结构
     """
+    optional_skills: NotRequired[List[str]]
+    optional_skill_errors: NotRequired[Dict[str, str]]
+    earnings_quality_analysis: NotRequired[Optional[Dict[str, Any]]]
+    capital_analysis: NotRequired[Optional[Dict[str, Any]]]
+    buyback_disclosures: NotRequired[List[Dict[str, Any]]]
     valuation_scenarios: NotRequired[ValuationScenarios]
     cyclical_price_index: NotRequired[Dict[str, float]]
     cyclical_price_index_base_year: NotRequired[str]
@@ -57,9 +70,7 @@ class FinancialState(TypedDict):
     # 股票类型分类结果（多选）
     # - dividend: 红利股（高分红、稳定收益）
     # - cyclical: 周期股（受经济周期影响大）
-    # - growth: 成长股（高增长、高估值）
-    # - value: 价值股（低估值、稳定）
-    # - defensive: 防御股（必需品消费、医疗等）
+    # - fundamental: 基本面分析
     stock_types: Annotated[List[str], add]
 
     # ========== 分析结果（由各 Agent 填充） ==========
@@ -69,7 +80,7 @@ class FinancialState(TypedDict):
     # 周期股分析结果
     cyclical_analysis: Optional[Dict[str, Any]]
 
-    # 成长股分析结果
+    # 可选的成长质量分析结果
     growth_analysis: Optional[Dict[str, Any]]
 
     # 价值股分析结果

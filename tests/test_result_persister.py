@@ -268,3 +268,13 @@ def test_build_markdown_report_omits_dividend_when_no_data(
     assert "周期股分析" in md
     assert "基本面分析" in md
     assert "综合投资建议" in md
+
+def test_current_run_does_not_reuse_other_dividend_reports(dividend_md):
+    report = next(dividend_md.glob("分析报告_分红_*.md"))
+    other = dividend_md / "分析报告_分红_最新_2099.md"
+    other.write_text(report.read_text(encoding="utf-8").replace("69.42", "88.88"), encoding="utf-8")
+    results = {"dividend_analysis": None}
+    assert "## 四、红利股分析" not in build_markdown_report(results, memory_dir=dividend_md)
+    results["dividend_analysis"] = {"report_path": str(report)}
+    md = build_markdown_report(results, memory_dir=dividend_md)
+    assert "69.42" in md and "88.88" not in md

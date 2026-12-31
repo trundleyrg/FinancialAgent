@@ -13,6 +13,7 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from src.graph.state import FinancialState
 from src.skills._loader import read_skill_description
+from src.skills.summary.summary_evidence import collect_evidence
 from src.skills.summary.summary_tools import analysis_weights
 from src.tools.valuation_scenarios import verified_targets
 from src.tools.skill_result_writer import save_skill_result
@@ -49,7 +50,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
     dividend_analysis = state.get("dividend_analysis")
     fundamental_analysis = state.get("fundamental_analysis")
 
-    if not any([cyclical_analysis, dividend_analysis, fundamental_analysis]):
+    evidence = collect_evidence(state)
+    if not any([cyclical_analysis, dividend_analysis, fundamental_analysis, evidence["records"]]):
         logger.error("缺少前置分析结果，无法进行总结")
         return {
             "summary": None,
@@ -77,6 +79,9 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             + "\n\n## 基本面分析结果\n"
             + json.dumps(fundamental_analysis or {}, ensure_ascii=False, indent=2, default=str)
         )
+        if evidence["records"] or evidence["errors"]:
+            system_msg += "\n\n## 可选财报分析证据（同一指标仅计一次，缺失或不可比不作推断）\n"
+            system_msg += json.dumps(evidence, ensure_ascii=False)
         user_msg = _USER_PROMPT.format(
             company_name=company_name or "未知",
             stock_code=stock_code or "未知",
@@ -96,6 +101,9 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
         result["analysis_weights"] = weights
         result.update(valuation)
         result["price_targets"] = prices
+        result.pop("analysis_evidence", None)
+        if evidence["records"] or evidence["errors"]:
+            result["analysis_evidence"] = evidence
 
         logger.info(
             "总结分析完成: %s, 综合评级: %s",
@@ -108,6 +116,7 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
             input_context={
                 "cyclical_analysis": cyclical_analysis,
                 "dividend_analysis": dividend_analysis,
+                "analysis_evidence": evidence,
                 "fundamental_analysis": fundamental_analysis,
             },
         )
@@ -122,6 +131,8 @@ def run(state: FinancialState, llm) -> Dict[str, Any]:
                 folder.mkdir(parents=True, exist_ok=True)
                 report = build_markdown_report({
                     "session_info": {"company": company_name, "stock_code": code, "report_year": report_year},
+                    "classification": {"stock_types": state.get("stock_types", [])},
+                    "dividend_analysis": dividend_analysis,
                     "cyclical_analysis": cyclical_analysis,
                     "fundamental_analysis": fundamental_analysis,
                     "summary": result,

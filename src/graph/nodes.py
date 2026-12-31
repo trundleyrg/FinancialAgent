@@ -18,6 +18,7 @@ _NODE_DETAILS = {
     "dispatch_analysis": ("coordinator", "分派周期股和基本面分析"),
     "run_cyclical_analysis": ("cyclical", "运行周期股分析"),
     "run_fundamental_analysis": ("fundamental", "运行基本面分析"),
+    "optional_analysis": ("coordinator", "按需运行盈利质量、成长质量和资本配置分析"),
     "run_summary": ("summary", "汇总分析并保存综合报告"),
     "intent_classification": ("coordinator", "识别股票类型与分析意图"),
     "analysis_cyclical": ("cyclical", "运行周期股分析"),

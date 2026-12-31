@@ -19,7 +19,7 @@ import logging
 
 from langgraph.graph import StateGraph, END
 
-from src.graph.state import FinancialState, ValuationScenarios
+from src.graph.state import FinancialState, OPTIONAL_OUTPUTS, ValuationScenarios
 from src.graph.coordinator_nodes import (
     create_check_data_availability_node,
     create_parse_pdf_node,
@@ -28,6 +28,7 @@ from src.graph.coordinator_nodes import (
     fetch_capital_changes_node,
 )
 from src.graph.propagation import Propagator
+from src.graph.optional_analysis import run_optional_analysis
 
 logger = logging.getLogger("Graph")
 
@@ -113,8 +114,9 @@ def create_financial_agent_graph(llm: Any) -> StateGraph:
     graph.add_edge("dispatch_analysis", "run_fundamental_analysis")
 
     # 两个分析都完成后进行总结
-    graph.add_edge("run_cyclical_analysis", "run_summary")
-    graph.add_edge("run_fundamental_analysis", "run_summary")
+    graph.add_node("optional_analysis", run_optional_analysis)
+    graph.add_edge(["run_cyclical_analysis", "run_fundamental_analysis"], "optional_analysis")
+    graph.add_edge("optional_analysis", "run_summary")
 
     # 总结后结束
     graph.add_edge("run_summary", END)
@@ -259,10 +261,13 @@ class FinancialAgentsGraph:
             }
         )
 
-        # 分析节点汇聚到 aggregate
-        workflow.add_edge("analysis_cyclical", "aggregate")
-        workflow.add_edge("analysis_dividend", "aggregate")
-        workflow.add_edge("analysis_fundamental", "aggregate")
+        # 同一步的分类分支完成后只执行一次可选分析。
+        workflow.add_node("optional_analysis", run_optional_analysis)
+        workflow.add_edge("analysis_cyclical", "optional_analysis")
+        workflow.add_edge("analysis_dividend", "optional_analysis")
+        workflow.add_edge("analysis_fundamental", "optional_analysis")
+
+        workflow.add_edge("optional_analysis", "aggregate")
 
         # aggregate 是终点
         workflow.add_edge("aggregate", END)
@@ -278,6 +283,8 @@ class FinancialAgentsGraph:
         report_year: Optional[int] = None,
         report_period: Optional[str] = None,
         valuation_scenarios: Optional[ValuationScenarios] = None,
+        optional_skills: Optional[List[str]] = None,
+        buyback_disclosures: Optional[List[Dict[str, Any]]] = None,
     ) -> FinancialState:
         """运行 FinancialAgent 图进行分析。
 
@@ -288,6 +295,8 @@ class FinancialAgentsGraph:
             stock_code: 股票代码
             report_year: 报告年份
             report_period: 报告周期 (Q1/H1/Q3/FY)
+            optional_skills: 按需启用 earnings、growth、capital，不参与股票类型分类
+            buyback_disclosures: 资本配置使用的独立回购披露
             valuation_scenarios: 基准和悲观情景的预测每股收益及估值倍数
 
         Returns:
@@ -305,6 +314,10 @@ class FinancialAgentsGraph:
             report_period=report_period,
         )
 
+        if optional_skills is not None:
+            init_state["optional_skills"] = optional_skills
+        if buyback_disclosures is not None:
+            init_state["buyback_disclosures"] = buyback_disclosures
         if valuation_scenarios is not None:
             init_state["valuation_scenarios"] = valuation_scenarios
 
@@ -347,6 +360,8 @@ class FinancialAgentsGraph:
             "cyclical_analysis": self.curr_state.get("cyclical_analysis"),
             "dividend_analysis": self.curr_state.get("dividend_analysis"),
             "fundamental_analysis": self.curr_state.get("fundamental_analysis"),
+            **{field: self.curr_state[field] for field in (*OPTIONAL_OUTPUTS.values(), "optional_skill_errors")
+               if field in self.curr_state},
             "summary": self.curr_state.get("summary"),
             "status": self.curr_state.get("status"),
         }

@@ -152,7 +152,10 @@ def load_dividend_data(memory_dir: str | Path) -> Optional[Dict[str, Any]]:
     md_files = sorted(memory_dir.glob("分析报告_分红_*.md"))
     if not md_files:
         return None
-    latest = md_files[-1]
+    return _read_dividend_report(md_files[-1])
+
+
+def _read_dividend_report(latest: Path) -> dict:
     text = latest.read_text(encoding="utf-8")
 
     sec_dividend = _extract_section(text, "一、分红持续性")
@@ -175,6 +178,41 @@ def load_dividend_data(memory_dir: str | Path) -> Optional[Dict[str, Any]]:
     }
 
 
+def _render_evidence(evidence: dict) -> str:
+    if not evidence:
+        return ""
+    from src.config import YI
+    from src.skills.summary.summary_evidence import NAMES
+
+    lines = ["### 补充财报分析", ""]
+    rows = evidence["records"]
+    if rows:
+        first = rows[0]
+        lines.extend([
+            f"{first['stock_code']} · {first['year']} {first['report_period']}，金额单位为亿元。",
+            "", "| 分析 | 口径 | 指标 | 数值 | 来源字段 |", "| --- | --- | --- | ---: | --- |",
+        ])
+    for row in rows:
+        value = row["value"]
+        if value is None:
+            text = row["status"]
+        elif isinstance(value, bool):
+            text = "是" if value else "否"
+        elif row["unit"] == "元":
+            text = f"{value / YI:.6g}"
+        else:
+            text = f"{value}{row['unit']}"
+        sources = "、".join(
+            f"{src['table']}.{src['field']}" + (f" ({src['period']})" if "period" in src else "")
+            + (f" ({src['scope']})" if "scope" in src else "") for src in row["sources"]
+        )
+        names = "、".join(NAMES[name] for name in row["skills"])
+        lines.append(f"| {names} | {row['scope']} | {row['label']} | {text} | {sources} |")
+    lines.append("")
+    lines.extend(f"- {NAMES.get(name, name)}因以下原因留空，{reason}" for name, reason in evidence["errors"].items())
+    return "\n".join(lines)
+
+
 def build_markdown_report(
     results: Dict[str, Any],
     memory_dir: str | Path | None = None,
@@ -191,9 +229,18 @@ def build_markdown_report(
     cyclical = results.get("cyclical_analysis") or {}
     fundamental = results.get("fundamental_analysis") or {}
     summary = results.get("summary") or {}
+    rating = summary.get("combined_rating") or summary.get("final_rating", "N/A")
+    highlights = _bullet_list(summary.get("key_strengths") or summary.get("key_highlights", []))
+    risks = _bullet_list(summary.get("key_risks") or summary.get("risk_factors", []))
+    suggestion = summary.get("recommendation") or summary.get("investment_suggestion", "暂无投资建议")
 
     # 红利股分析数据(从独立的分红 markdown 报告里抓)
-    dividend = load_dividend_data(memory_dir) if memory_dir else None
+    if "dividend_analysis" in results:
+        # 当前分析只能引用本轮生成的报告。旧追踪记录仍按原方式读取。
+        path = (results.get("dividend_analysis") or {}).get("report_path")
+        dividend = _read_dividend_report(Path(path)) if path and Path(path).is_file() else None
+    else:
+        dividend = load_dividend_data(memory_dir) if memory_dir else None
 
     # 时间戳
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -290,6 +337,8 @@ def build_markdown_report(
 
 {render_valuation(fundamental["price_targets"]) if fundamental.get("price_targets") else ""}
 
+{_render_evidence(summary.get("analysis_evidence"))}
+
 ### 3.7 分析结论
 
 **投资评级: {fundamental.get('investment_rating', 'N/A')}**
@@ -356,19 +405,19 @@ def build_markdown_report(
 
 ### 5.1 最终评级
 
-**{summary.get('final_rating', 'N/A')}**
+**{rating}**
 
 ### 5.2 核心亮点
 
-{chr(10).join([f'- {highlight}' for highlight in summary.get('key_highlights', [])]) or '- 暂无'}
+{highlights}
 
 ### 5.3 风险提示
 
-{chr(10).join([f'- {risk}' for risk in summary.get('risk_factors', [])]) or '- 暂无'}
+{risks}
 
 ### 5.4 投资建议
 
-{summary.get('investment_suggestion', '暂无投资建议')}
+{suggestion}
 
 ---
 
@@ -376,7 +425,7 @@ def build_markdown_report(
 
 本报告由 **FinancialAgent** 智能投研系统生成，采用以下分析方法：
 
-1. **股票类型分类**: 基于公司经营范围关键词匹配，识别股票类型（周期股/成长股/防御股等）
+1. **股票类型分类**: 基于公司经营范围关键词匹配，识别股票类型（周期股、红利股、基本面）
 2. **周期股分析**: 评估行业周期位置、产能利用率、现金流健康度、PB/CAPE 估值
 3. **基本面分析**: 多维度财务指标分析（盈利、流动性、偿债、成长、效率）
 4. **红利股分析**: 分红历史、连续年限、股息率与分红率、自由现金流覆盖率
@@ -389,19 +438,19 @@ def build_markdown_report(
 
 ### 4.1 最终评级
 
-**{summary.get('final_rating', 'N/A')}**
+**{rating}**
 
 ### 4.2 核心亮点
 
-{chr(10).join([f'- {highlight}' for highlight in summary.get('key_highlights', [])]) or '- 暂无'}
+{highlights}
 
 ### 4.3 风险提示
 
-{chr(10).join([f'- {risk}' for risk in summary.get('risk_factors', [])]) or '- 暂无'}
+{risks}
 
 ### 4.4 投资建议
 
-{summary.get('investment_suggestion', '暂无投资建议')}
+{suggestion}
 
 ---
 
@@ -409,7 +458,7 @@ def build_markdown_report(
 
 本报告由 **FinancialAgent** 智能投研系统生成，采用以下分析方法：
 
-1. **股票类型分类**: 基于公司经营范围关键词匹配，识别股票类型（周期股/成长股/防御股等）
+1. **股票类型分类**: 基于公司经营范围关键词匹配，识别股票类型（周期股、红利股、基本面）
 2. **周期股分析**: 评估行业周期位置、产能利用率、现金流健康度、PB/CAPE 估值
 3. **基本面分析**: 多维度财务指标分析（盈利、流动性、偿债、成长、效率）
 4. **综合汇总**: 基于多维度分析给出最终投资建议
